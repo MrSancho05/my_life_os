@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+
+from aiogram import Bot
+from aiohttp import web
+from dotenv import load_dotenv
+
+from notion_service import get_token_balance, log_telemetry_event
+
+load_dotenv()
+
+log = logging.getLogger(__name__)
+
+WEBHOOK_HOST = "0.0.0.0"
+WEBHOOK_PORT = 8085
+MAX_MINUTES = 24 * 60
+
+VALID_DEVICES = ("pc", "phone")
+VALID_CATEGORIES = ("distraction", "focus")
+
+BOT_KEY = web.AppKey("bot", Bot)
+
+
+def _admin_id() -> int:
+    return int(os.getenv("ADMIN_ID", "0"))
+
+
+def _secret_ok(request: web.Request) -> bool:
+    expected = os.getenv("WEBHOOK_SECRET", "")
+    if not expected:
+        # Fail closed: without a configured secret nothing is allowed through.
+        return False
+    supplied = request.headers.get("X-Webhook-Secret") or request.query.get("secret", "")
+    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+@web.middleware
+async def auth_middleware(request: web.Request, handler):
+    if request.path.startswith("/api/") and not _secret_ok(request):
+        return web.json_response({"error": "unauthorized"}, status=401)
+    return await handler(request)
+
+
+async def handle_activity(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON body"}, status=400)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "body must be a JSON object"}, status=400)
+
+    device = str(data.get("device", "")).strip().lower()
+    app_name = str(data.get("app", "")).strip()
+    category = str(data.get("category", "")).strip().lower()
+    minutes = data.get("minutes")
+
+    if device not in VALID_DEVICES:
+        return web.json_response({"error": "device must be 'pc' or 'phone'"}, status=400)
+    if not app_name:
+        return web.json_response({"error": "app is required"}, status=400)
+    if category not in VALID_CATEGORIES:
+        return web.json_response({"error": "category must be 'distraction' or 'focus'"}, status=400)
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 0 < minutes <= MAX_MINUTES:
+        return web.json_response(
+            {"error": "minutes must be an integer between 1 and %d" % MAX_MINUTES}, status=400
+        )
+
+    try:
+        penalty = await log_telemetry_event(device, app_name, category, minutes)
+    except Exception:
+        log.exception("log_telemetry_event failed")
+        return web.json_response({"error": "failed to record event"}, status=502)
+
+    balance = None
+    if penalty:
+        try:
+            balance = await get_token_balance()
+            await request.app[BOT_KEY].send_message(
+                _admin_id(),
+                "⚠️ Chalg'ish aniqlandi!\n"
+                f"📱 {app_name} ({device}) — {minutes} daq\n"
+                f"➖ Jazo: -{penalty} daq token\n"
+                f"💰 Yangi token balansi: {balance} daq",
+            )
+        except Exception:
+            # The event and the penalty are already stored; a failed notification must not fail the request.
+            log.exception("failed to send distraction warning")
+
+    return web.json_response({"ok": True, "penalty": penalty, "balance": balance})
+
+
+async def handle_token_balance(request: web.Request) -> web.Response:
+    try:
+        balance = await get_token_balance()
+    except Exception:
+        log.exception("get_token_balance failed")
+        return web.json_response({"error": "failed to read balance"}, status=502)
+    return web.json_response({"balance": balance, "locked": balance <= 0})
+
+
+def create_webhook_app(bot: Bot) -> web.Application:
+    app = web.Application(middlewares=[auth_middleware])
+    app[BOT_KEY] = bot
+    app.router.add_post("/api/activity", handle_activity)
+    app.router.add_get("/api/token-balance", handle_token_balance)
+    return app
+
+
+async def start_webhook_server(
+    bot: Bot, host: str = WEBHOOK_HOST, port: int = WEBHOOK_PORT
+) -> web.AppRunner:
+    if not os.getenv("WEBHOOK_SECRET"):
+        log.warning("WEBHOOK_SECRET is not set: every /api/* request will be rejected with 401")
+    runner = web.AppRunner(create_webhook_app(bot))
+    await runner.setup()
+    await web.TCPSite(runner, host, port).start()
+    log.info("Webhook server listening on %s:%s", host, port)
+    return runner
