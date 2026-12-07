@@ -7,12 +7,14 @@ Usage:
     pythonw pc_watcher.py          # background loop
     python  pc_watcher.py --test   # one-shot diagnostics
 """
+import json
 import logging
 import os
 import re
 import subprocess
 import sys
 import time
+import uuid
 from logging.handlers import RotatingFileHandler
 
 import requests
@@ -32,14 +34,14 @@ DISTRACTION_SITES = ("youtube.com", "instagram.com", "tiktok.com", "facebook.com
 PROTECTED_APPS = {"explorer.exe", "python.exe", "pythonw.exe", "dwm.exe", "csrss.exe", "winlogon.exe"}
 
 POLL_SECONDS = 10
-FOCUS_REPORT_SECONDS = 300       # every 5 min of focus  -> POST minutes=5
-DISTRACTION_REPORT_SECONDS = 900  # every 15 min of distraction -> POST minutes=15
-MAX_BACKLOG_REPORTS = 4           # bound what is queued while the server is unreachable
+FOCUS_REPORT_SECONDS = 300       # every 5 min of focus        -> POST minutes=5
+DISTRACTION_REPORT_SECONDS = 60  # every 1 min of distraction  -> POST minutes=1
+MAX_PENDING_EVENTS = 1000        # bound the offline queue (oldest dropped first)
 HTTP_TIMEOUT = 5
 
-LOG_PATH = r"C:\life_os\watcher.log" if os.name == "nt" else os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "watcher.log"
-)
+_HERE = os.path.dirname(os.path.abspath(__file__))
+LOG_PATH = r"C:\life_os\watcher.log" if os.name == "nt" else os.path.join(_HERE, "watcher.log")
+STATE_PATH = r"C:\life_os\state.json" if os.name == "nt" else os.path.join(_HERE, "state.json")
 
 log = logging.getLogger("pc_watcher")
 
@@ -154,16 +156,27 @@ def get_token_balance():
         return None
 
 
-def send_activity(app, category, minutes):
-    payload = {"device": "pc", "app": app, "category": category, "minutes": minutes}
+def send_activity(event):
+    """POST one event. Returns 'ok', 'retry' (try again later) or 'drop' (server rejects it for good)."""
+    payload = {
+        "device": "pc",
+        "app": event["app"],
+        "category": event["category"],
+        "minutes": event["minutes"],
+        "event_id": event["id"],  # the server ignores a repeated id, so a retry can never double count
+    }
     try:
         resp = requests.post(SERVER_URL + "/api/activity", json=payload, headers=_headers(), timeout=HTTP_TIMEOUT)
-        resp.raise_for_status()
-        log.info("sent %s", payload)
-        return True
     except Exception as exc:
         log.error("activity POST failed (%s): %s", payload, exc)
-        return False
+        return "retry"
+    if resp.status_code == 200:
+        log.info("sent %s", payload)
+        return "ok"
+    log.error("activity POST %s -> HTTP %s %s", payload, resp.status_code, resp.text[:200])
+    if resp.status_code in (400, 422):
+        return "drop"  # malformed for the server; retrying would block the queue forever
+    return "retry"
 
 
 def kill_app(app):
@@ -181,36 +194,84 @@ def kill_app(app):
         return False
 
 
+# --------------------------------------------------------------------------- persistent state
+def new_state():
+    return {"focus": {}, "distraction": {}, "pending": []}
+
+
+def load_state():
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        state = new_state()
+        for key in ("focus", "distraction"):
+            state[key] = {str(k): float(v) for k, v in data.get(key, {}).items()}
+        state["pending"] = [
+            e for e in data.get("pending", [])
+            if isinstance(e, dict) and {"id", "app", "category", "minutes"} <= set(e)
+        ]
+        return state
+    except FileNotFoundError:
+        return new_state()
+    except Exception as exc:
+        log.error("could not read %s (%s); starting fresh", STATE_PATH, exc)
+        return new_state()
+
+
+def save_state(state):
+    """Atomic write so a crash or power loss never leaves a half-written state file."""
+    try:
+        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+        tmp = STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, STATE_PATH)
+    except Exception as exc:
+        log.error("could not save state: %s", exc)
+
+
 # --------------------------------------------------------------------------- main loop
-def _flush(seconds_by_app, threshold, category, minutes):
-    """Send reports while enough seconds are banked; keep the remainder. Returns False if a send failed."""
-    total = sum(seconds_by_app.values())
-    if total > threshold * MAX_BACKLOG_REPORTS:  # server down for long: bound the backlog
-        scale = threshold * MAX_BACKLOG_REPORTS / total
-        for key in seconds_by_app:
-            seconds_by_app[key] *= scale
-    while sum(seconds_by_app.values()) >= threshold:
-        dominant = max(seconds_by_app, key=seconds_by_app.get)
-        if not send_activity(dominant, category, minutes):
-            return False
-        # remove one threshold's worth of time, dominant app first
-        remaining = float(threshold)
-        for key in sorted(seconds_by_app, key=seconds_by_app.get, reverse=True):
-            take = min(seconds_by_app[key], remaining)
-            seconds_by_app[key] -= take
+def enqueue_completed(state, bank, category, threshold, minutes):
+    """Turn every completed interval in `bank` into a pending event (no network here)."""
+    while sum(bank.values()) >= threshold:
+        dominant = max(bank, key=bank.get)
+        state["pending"].append(
+            {"id": uuid.uuid4().hex, "app": dominant, "category": category, "minutes": minutes}
+        )
+        remaining = float(threshold)  # remove one interval's worth of time, dominant app first
+        for key in sorted(bank, key=bank.get, reverse=True):
+            take = min(bank[key], remaining)
+            bank[key] -= take
             remaining -= take
             if remaining <= 0:
                 break
-    for key in [k for k, v in seconds_by_app.items() if v <= 0]:
-        del seconds_by_app[key]
-    return True
+    for key in [k for k, v in bank.items() if v <= 1e-9]:
+        del bank[key]
+    if len(state["pending"]) > MAX_PENDING_EVENTS:
+        del state["pending"][: len(state["pending"]) - MAX_PENDING_EVENTS]
+
+
+def deliver_pending(state):
+    """Send queued events in order; stop at the first temporary failure. Returns True if state changed."""
+    changed = False
+    while state["pending"]:
+        result = send_activity(state["pending"][0])
+        if result == "retry":
+            break
+        state["pending"].pop(0)
+        changed = True
+    return changed
 
 
 def run_loop():
-    focus = {}
-    distraction = {}
+    state = load_state()
     last = time.monotonic()
-    log.info("watcher started (server=%s)", SERVER_URL)
+    log.info(
+        "watcher started (server=%s, pending=%d, banked focus=%ds, distraction=%ds)",
+        SERVER_URL, len(state["pending"]), sum(state["focus"].values()), sum(state["distraction"].values()),
+    )
     while True:
         time.sleep(POLL_SECONDS)
         now = time.monotonic()
@@ -218,23 +279,27 @@ def run_loop():
         last = now
         try:
             window = get_active_window()
-            if window is None or user_is_afk():
-                continue
-            app, title = window
-            category = classify(app, title)
+            if window is not None and not user_is_afk():
+                app, title = window
+                category = classify(app, title)
+                if category == "distraction":
+                    gate = get_token_balance()
+                    if gate is not None and gate.get("locked") is True:
+                        log.warning(
+                            "locked (%s) and distracted by %s (%s): closing",
+                            gate.get("lock_reason"), app, title[:60],
+                        )
+                        kill_app(app)
+                    else:
+                        state["distraction"][app] = state["distraction"].get(app, 0) + elapsed
+                elif category == "focus":
+                    state["focus"][app] = state["focus"].get(app, 0) + elapsed
 
-            if category == "distraction":
-                state = get_token_balance()
-                if state is not None and state.get("locked") is True:
-                    log.warning("locked and distracted by %s (%s): closing", app, title[:60])
-                    kill_app(app)
-                    continue
-                distraction[app] = distraction.get(app, 0) + elapsed
-            elif category == "focus":
-                focus[app] = focus.get(app, 0) + elapsed
-
-            _flush(focus, FOCUS_REPORT_SECONDS, "focus", 5)
-            _flush(distraction, DISTRACTION_REPORT_SECONDS, "distraction", 15)
+            enqueue_completed(state, state["focus"], "focus", FOCUS_REPORT_SECONDS, 5)
+            enqueue_completed(state, state["distraction"], "distraction", DISTRACTION_REPORT_SECONDS, 1)
+            save_state(state)  # every poll: queued events and banked seconds survive a reboot
+            if deliver_pending(state):
+                save_state(state)
         except Exception as exc:  # never die silently
             log.exception("loop iteration failed: %s", exc)
 

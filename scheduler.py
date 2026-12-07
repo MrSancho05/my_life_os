@@ -16,6 +16,7 @@ from google.genai import types
 from notion_service import (
     add_token_or_penalty,
     create_daily_log,
+    deactivate_negative_tokens,
     get_today_tasks,
     get_token_balance,
 )
@@ -45,6 +46,23 @@ async def _generate(ai_client: genai.Client, prompt: str) -> str:
 
 async def _send(bot: Bot, text: str) -> None:
     await bot.send_message(_admin_id(), text[:TELEGRAM_LIMIT])
+
+
+async def daily_reset(bot: Bot, ai_client: genai.Client) -> None:
+    """06:00 — clear carried-over debt so the day starts at >= 0. Earned (positive) tokens stay intact."""
+    balance = await get_token_balance()
+    if balance >= 0:
+        log.info("06:00 reset: balance %s, nothing to clear", balance)
+        return
+    rows, cleared = await deactivate_negative_tokens()
+    new_balance = await get_token_balance()
+    await _send(
+        bot,
+        "🔄 Yangi kun reseti (06:00)\n"
+        f"Qarz tozalandi: {cleared} daq ({rows} ta jazo yozuvi o'chirildi)\n"
+        f"💰 Token balansi: {balance} → {new_balance} daq\n"
+        "Yangi kun — yangi imkoniyat. Bugun qarzsiz boshla.",
+    )
 
 
 async def daily_briefing(bot: Bot, ai_client: genai.Client) -> None:
@@ -146,6 +164,14 @@ def _guarded(coro_fn, bot: Bot, ai_client: genai.Client, label: str):
 
 def create_scheduler(bot: Bot, ai_client: genai.Client) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=TZ)
+    scheduler.add_job(
+        _guarded(daily_reset, bot, ai_client, "Kunlik reset"),
+        CronTrigger(hour=6, minute=0, timezone=TZ),
+        id="daily_reset",
+        replace_existing=True,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
     scheduler.add_job(
         _guarded(daily_briefing, bot, ai_client, "Ertalabki brifing"),
         CronTrigger(hour=7, minute=30, timezone=TZ),

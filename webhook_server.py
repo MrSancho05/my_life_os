@@ -8,7 +8,7 @@ from aiogram import Bot
 from aiohttp import web
 from dotenv import load_dotenv
 
-from notion_service import get_token_balance, log_telemetry_event
+from notion_service import get_lock_state, get_token_balance, log_telemetry_event
 
 load_dotenv()
 
@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 WEBHOOK_HOST = "0.0.0.0"
 WEBHOOK_PORT = 8085
 MAX_MINUTES = 24 * 60
+MAX_EVENT_ID_LEN = 64
 
 VALID_DEVICES = ("pc", "phone")
 VALID_CATEGORIES = ("distraction", "focus")
@@ -56,6 +57,7 @@ async def handle_activity(request: web.Request) -> web.Response:
     app_name = str(data.get("app", "")).strip()
     category = str(data.get("category", "")).strip().lower()
     minutes = data.get("minutes")
+    event_id = data.get("event_id")
 
     if device not in VALID_DEVICES:
         return web.json_response({"error": "device must be 'pc' or 'phone'"}, status=400)
@@ -63,42 +65,65 @@ async def handle_activity(request: web.Request) -> web.Response:
         return web.json_response({"error": "app is required"}, status=400)
     if category not in VALID_CATEGORIES:
         return web.json_response({"error": "category must be 'distraction' or 'focus'"}, status=400)
-    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 0 < minutes <= MAX_MINUTES:
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= MAX_MINUTES:
         return web.json_response(
             {"error": "minutes must be an integer between 1 and %d" % MAX_MINUTES}, status=400
         )
+    if event_id is not None and (
+        not isinstance(event_id, str) or not event_id.strip() or len(event_id) > MAX_EVENT_ID_LEN
+    ):
+        return web.json_response({"error": "event_id must be a non-empty string (max 64 chars)"}, status=400)
 
     try:
-        penalty = await log_telemetry_event(device, app_name, category, minutes)
+        result = await log_telemetry_event(device, app_name, category, minutes, event_id=event_id)
     except Exception:
         log.exception("log_telemetry_event failed")
-        return web.json_response({"error": "failed to record event"}, status=502)
+        # The event itself is stored first; a retry with the same event_id re-applies the token effects.
+        return web.json_response({"error": "failed to apply event"}, status=502)
 
     balance = None
-    if penalty:
+    notify = result["crossed_distraction_block"] or result["reward"] > 0
+    if notify:
         try:
             balance = await get_token_balance()
-            await request.app[BOT_KEY].send_message(
-                _admin_id(),
-                "⚠️ Chalg'ish aniqlandi!\n"
-                f"📱 {app_name} ({device}) — {minutes} daq\n"
-                f"➖ Jazo: -{penalty} daq token\n"
-                f"💰 Yangi token balansi: {balance} daq",
-            )
+            bot = request.app[BOT_KEY]
+            if result["crossed_distraction_block"]:
+                await bot.send_message(
+                    _admin_id(),
+                    "⚠️ Chalg'ish davom etmoqda!\n"
+                    f"📱 {app_name} ({device})\n"
+                    f"➖ Bugun chalg'ish: -{result['distraction_total']} daq\n"
+                    f"💰 Token balansi: {balance} daq",
+                )
+            if result["reward"] > 0:
+                await bot.send_message(
+                    _admin_id(),
+                    f"🎯 Fokus mukofoti: +{result['reward']} daq token\n💰 Token balansi: {balance} daq",
+                )
         except Exception:
-            # The event and the penalty are already stored; a failed notification must not fail the request.
-            log.exception("failed to send distraction warning")
+            # Stored and applied already; a failed notification must not fail the request.
+            log.exception("failed to send telemetry notification")
 
-    return web.json_response({"ok": True, "penalty": penalty, "balance": balance})
+    return web.json_response(
+        {
+            "ok": True,
+            "duplicate": result["duplicate"],
+            "deducted": result["deducted"],
+            "reward": result["reward"],
+            "distraction_today": result["distraction_total"],
+            "focus_today": result["focus_total"],
+            "balance": balance,
+        }
+    )
 
 
 async def handle_token_balance(request: web.Request) -> web.Response:
     try:
-        balance = await get_token_balance()
+        state = await get_lock_state()
     except Exception:
-        log.exception("get_token_balance failed")
+        log.exception("get_lock_state failed")
         return web.json_response({"error": "failed to read balance"}, status=502)
-    return web.json_response({"balance": balance, "locked": balance <= 0})
+    return web.json_response(state)
 
 
 def create_webhook_app(bot: Bot) -> web.Application:

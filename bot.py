@@ -179,7 +179,7 @@ async def execute_actions(data: dict, tasks: list | None = None, proof_provided:
         elif atype == "token_penalty":
             minutes = act.get("minutes", 0)
             entry_type = act.get("entry_type", "Mukofot Tokeni")
-            if rejected and entry_type == "Mukofot Tokeni" and minutes > 0:
+            if rejected and entry_type == "Mukofot Tokeni" and minutes:
                 continue  # reward blocked until the claim is proven
             await add_token_or_penalty(
                 reason=act.get("reason", "Faollik"),
