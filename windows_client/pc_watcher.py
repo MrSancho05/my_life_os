@@ -7,6 +7,8 @@ Usage:
     pythonw pc_watcher.py          # background loop
     python  pc_watcher.py --test   # one-shot diagnostics
 """
+from __future__ import annotations
+
 import json
 import logging
 import os
