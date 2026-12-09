@@ -1,0 +1,63 @@
+{
+  "timezone": "Asia/Tashkent",
+  "day_start": "06:00",
+  "day_end": "22:30",
+  "min_slot_mins": 20,
+  "blocks": [
+    {"id": "work-main", "type": "work", "days": ["mon", "tue", "thu", "fri"], "start": "09:00", "end": "15:00", "label": "Ish (band)"},
+    {"id": "work-wed", "type": "work", "days": ["wed"], "start": "09:00", "end": "17:30", "label": "Ish (band)"},
+
+    {"id": "uni-mon", "type": "university", "days": ["mon"], "start": "18:00", "end": "20:50", "label": "Universitet"},
+    {"id": "uni-thu", "type": "university", "days": ["thu"], "start": "16:30", "end": "20:50", "label": "Universitet"},
+    {"id": "uni-sat", "type": "university", "days": ["sat"], "start": "08:00", "end": "16:20", "label": "Universitet"},
+    {"id": "uni-sun", "type": "university", "days": ["sun"], "start": "09:30", "end": "12:20", "label": "Universitet"},
+
+    {"id": "bus-work-uni", "type": "commute_bus", "days": ["mon", "thu"], "start": "15:00", "end": "16:30", "label": "Ish -> universitet (avtobus)"},
+    {"id": "bus-uni-home", "type": "commute_bus", "days": ["mon", "thu"], "start": "20:50", "end": "22:20", "label": "Universitet -> uy (avtobus)"},
+    {"id": "bus-sun-home", "type": "commute_bus", "days": ["sun"], "start": "12:20", "end": "13:50", "label": "Universitet -> uy (avtobus)"},
+    {"id": "walk-wed", "type": "walking", "days": ["wed"], "start": "17:30", "end": "18:30", "label": "Peshkom + Shom buferi"},
+
+    {"id": "arabic-tue-fri", "type": "arabic", "days": ["tue", "fri"], "start": "17:30", "end": "18:50", "label": "Arab tili darsi"},
+    {"id": "arabic-sun", "type": "arabic", "days": ["sun"], "start": "16:00", "end": "18:50", "label": "Arab tili darsi"},
+
+    {"id": "golden-tue", "type": "golden_focus", "days": ["tue"], "start": "19:15", "end": "22:15", "label": "Oltin fokus oynasi"},
+    {"id": "golden-wed", "type": "golden_focus", "days": ["wed"], "start": "18:45", "end": "22:15", "label": "Oltin fokus oynasi"},
+    {"id": "golden-sun", "type": "golden_focus", "days": ["sun"], "start": "19:15", "end": "22:15", "label": "Oltin fokus oynasi"},
+    {"id": "light-mon", "type": "light_study", "days": ["mon"], "start": "16:30", "end": "17:45", "label": "Yengil o'qish oynasi"},
+    {"id": "light-tue", "type": "light_study", "days": ["tue"], "start": "15:30", "end": "17:00", "label": "Yengil o'qish oynasi"}
+  ],
+  "dynamic_transit": {
+    "fri": {"start": "18:50", "transit_mins": 60, "rest_until": "22:15", "label": "Do'stinikiga yo'l (avtobus)"},
+    "sat": {"start": "16:20", "transit_mins": 60, "rest_until": "22:15", "label": "Do'stinikiga yo'l (avtobus)"}
+  },
+  "routines": {
+    "morning": {
+      "title": "Ertalabki rutina",
+      "start": "06:00",
+      "end": "08:15",
+      "steps": [
+        "06:00 Uyg'onish + tahorat (15d)",
+        "Bomdod masjidda + 15d Qur'on",
+        "Uyda: 20 ta otjimaniya, nonushta tayyorlash (15d), uy ishlari (10d)",
+        "5 singlini uyg'otish, onam bilan 15d sifatli vaqt, nonushta (10d)",
+        "Dasturxonni yig'ish (10d), kiyinish, tayyor sumka bilan chiqish"
+      ]
+    },
+    "evening_quran": {
+      "title": "Shomdan keyingi Qur'on",
+      "mins": 15,
+      "offset_after_shom": 25,
+      "after_arabic_gap": 10,
+      "steps": ["15-20 daqiqa Qur'on tilovati"]
+    },
+    "night": {
+      "title": "Kechki rutina",
+      "time": "22:15",
+      "mins": 5,
+      "shower_days": ["tue", "thu", "sat"],
+      "steps": ["Ertangi sumka va kiyimni tayyorlash (5d)"],
+      "shower_step": "Dush qabul qilish (kunora)"
+    }
+  },
+  "overrides": {}
+}

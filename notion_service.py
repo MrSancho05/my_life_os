@@ -49,14 +49,21 @@ _gate_cache: tuple[float, str | None] | None = None
 _logs_schema_cache: dict[str, Any] | None = None
 
 
-async def _query_database(database_id: str, filter_: dict | None = None) -> list[dict]:
+async def _query_database(
+    database_id: str,
+    filter_: dict | None = None,
+    sorts: list | None = None,
+    limit: int | None = None,
+) -> list[dict]:
     """Query a Notion database through the pinned (2022-06-28) client, following pagination."""
     results: list[dict] = []
     cursor = None
     while True:
-        body: dict[str, Any] = {"page_size": 100}
+        body: dict[str, Any] = {"page_size": min(limit, 100) if limit else 100}
         if filter_:
             body["filter"] = filter_
+        if sorts:
+            body["sorts"] = sorts
         if cursor:
             body["start_cursor"] = cursor
         response = await notion.request(
@@ -66,9 +73,9 @@ async def _query_database(database_id: str, filter_: dict | None = None) -> list
         )
         results.extend(response.get("results", []))
         cursor = response.get("next_cursor")
-        if not response.get("has_more") or not cursor:
+        if (limit and len(results) >= limit) or not response.get("has_more") or not cursor:
             break
-    return results
+    return results[:limit] if limit else results
 
 
 async def add_task_to_notion(
@@ -122,6 +129,7 @@ async def get_today_tasks(include_future: bool = True):
         context = (props.get("Context", {}).get("select") or {}).get("name", "")
         mins = props.get("Planned Mins", {}).get("number") or 0
         actual = props.get("Actual Mins", {}).get("number") or 0
+        date_value = (props.get("Date") or {}).get("date") or {}
         prio_prop = props.get("Priority") or {}
         priority = (prio_prop.get("select") or prio_prop.get("status") or {}).get("name", "")
         tasks.append(
@@ -133,6 +141,7 @@ async def get_today_tasks(include_future: bool = True):
                 "actual_mins": actual,
                 "context": context,
                 "priority": priority,
+                "start": date_value.get("start"),
             }
         )
     return tasks
@@ -548,3 +557,141 @@ async def create_daily_log(date_str: str, completed: int, focus_mins: int, verdi
         raise RuntimeError("Daily Logs database has no title property")
 
     return await notion.pages.create(parent={"database_id": DB_LOGS}, properties=properties)
+
+
+# --------------------------------------------------------------------------- strategist context
+
+def _read_prop(prop: dict | None) -> Any:
+    """Best-effort plain value of any Notion property, so schema differences never break the bot."""
+    if not prop:
+        return None
+    kind = prop.get("type")
+    value = prop.get(kind)
+    if kind in ("title", "rich_text"):
+        return "".join(part.get("plain_text", "") for part in value or []) or None
+    if kind in ("select", "status"):
+        return (value or {}).get("name")
+    if kind == "multi_select":
+        return [item.get("name") for item in value or []]
+    if kind == "date":
+        return (value or {}).get("start")
+    if kind == "formula":
+        inner = value or {}
+        result = inner.get(inner.get("type"))
+        return result.get("start") if isinstance(result, dict) else result
+    if kind == "rollup":
+        inner = value or {}
+        result = inner.get(inner.get("type"))
+        if isinstance(result, list):
+            return [_read_prop(item) for item in result]
+        return result.get("start") if isinstance(result, dict) else result
+    if kind in ("number", "checkbox", "url", "email", "phone_number", "created_time", "last_edited_time"):
+        return value
+    return None
+
+
+def _pick(props: dict, *names: str) -> Any:
+    lowered = {key.lower(): key for key in props}
+    for name in names:
+        key = lowered.get(name.lower())
+        if key is not None:
+            return _read_prop(props[key])
+    return None
+
+
+def _title_of(props: dict) -> str:
+    for prop in props.values():
+        if prop.get("type") == "title":
+            return _read_prop(prop) or ""
+    return ""
+
+
+_goals_cache: tuple[float, list[dict]] | None = None
+GOALS_CACHE_SECONDS = 300
+PRIORITY_ORDER = {"P1": 1, "P2": 2, "P3": 3}
+
+
+async def _fetch_goals() -> list[dict]:
+    global _goals_cache
+    if _goals_cache and time.monotonic() < _goals_cache[0]:
+        return _goals_cache[1]
+    pages = await _query_database(DB_GOALS)
+    goals = []
+    for page in pages:
+        props = page.get("properties", {})
+        status = _pick(props, "Status")
+        if isinstance(status, str) and status.strip().lower() == "yakunlandi":
+            continue
+        goals.append(
+            {
+                "name": _title_of(props) or _pick(props, "Name", "Goal"),
+                "category": _pick(props, "Category", "Kategoriya"),
+                "priority": _pick(props, "Priority", "Prioritet"),
+                "progress": _pick(props, "Progress", "Progres"),
+                "deadline": _pick(props, "Deadline", "Muddat"),
+                "status": status,
+            }
+        )
+    goals.sort(key=lambda g: (PRIORITY_ORDER.get(str(g["priority"]), 9), str(g["deadline"] or "9999")))
+    _goals_cache = (time.monotonic() + GOALS_CACHE_SECONDS, goals)
+    return goals
+
+
+async def _fetch_recent_logs(limit: int = 3) -> list[dict]:
+    pages = await _query_database(
+        DB_LOGS,
+        sorts=[{"timestamp": "created_time", "direction": "descending"}],
+        limit=limit,
+    )
+    logs = []
+    for page in pages:
+        entry = {}
+        for name, prop in page.get("properties", {}).items():
+            value = _read_prop(prop)
+            if value not in (None, "", []):
+                entry[name] = value
+        logs.append(entry)
+    return logs
+
+
+async def get_strategist_context() -> dict:
+    """Goals, today's tasks, recent daily logs, token balance and lock state for the AI Strategist.
+
+    Every query is isolated: a failing or differently-shaped database only adds an entry to `errors`.
+    """
+    errors: list[str] = []
+
+    async def safe(label: str, coro: Any, default: Any) -> Any:
+        try:
+            return await coro
+        except Exception as exc:
+            log.exception("strategist context: %s failed", label)
+            errors.append("%s: %s" % (label, exc))
+            return default
+
+    goals, tasks, logs, lock = await asyncio.gather(
+        safe("goals", _fetch_goals(), []),
+        safe("tasks", get_today_tasks(include_future=False), []),
+        safe("logs", _fetch_recent_logs(), []),
+        safe("lock", get_lock_state(), None),
+    )
+    return {
+        "goals": goals,
+        "today_tasks": [
+            {
+                "id": t["id"],
+                "name": t["name"],
+                "status": t["status"],
+                "mins": t["mins"],
+                "planned_mins": t["mins"],
+                "actual_mins": t["actual_mins"],
+                "context": t["context"],
+                "start": t.get("start"),
+            }
+            for t in tasks
+        ],
+        "recent_logs": logs,
+        "token_balance": lock["balance"] if lock else None,
+        "lock": lock,
+        "errors": errors,
+    }

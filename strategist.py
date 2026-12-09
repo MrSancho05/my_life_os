@@ -1,0 +1,778 @@
+from __future__ import annotations
+
+"""Deterministic time engine for the personal AI Strategist.
+
+All time arithmetic (prayer buffers, busy blocks, free slots, task placement) happens here in
+plain Python. The LLM only receives the pre-computed result and never subtracts times itself.
+"""
+
+import asyncio
+import json
+import logging
+import math
+import os
+import re
+import tempfile
+import threading
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import aiohttp
+
+log = logging.getLogger(__name__)
+
+TZ = ZoneInfo("Asia/Tashkent")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+SCHEDULE_PATH = os.path.join(_HERE, "schedule.json")
+PRAYER_CACHE_PATH = os.path.join(_HERE, "prayer_cache.json")
+
+LAT, LON = 41.2995, 69.2401
+PRAYERS = ("Bomdod", "Peshin", "Asr", "Shom", "Xufton")
+WUDU_MINS = 15
+PRAYER_MINS = 15
+
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+DAY_ALIASES = {
+    "dushanba": "mon", "seshanba": "tue", "chorshanba": "wed", "payshanba": "thu",
+    "juma": "fri", "shanba": "sat", "yakshanba": "sun",
+}
+BLOCK_TYPES = (
+    "work", "university", "arabic", "commute_bus", "walking",
+    "golden_focus", "light_study", "social_rest",
+)
+TAG_TYPES = ("golden_focus", "light_study")  # windows that label free time; they never make time busy
+
+# Which window wins when several contain "now".
+WINDOW_PRIORITY = (
+    "prayer_wudu", "work", "university", "arabic", "commute_bus", "walking",
+    "social_rest", "routine", "golden_focus", "light_study",
+)
+
+CTX_DESK = "Kompyuter-Fokus"
+CTX_BUS = "Yo'lda-Avtobus"
+CTX_LIGHT = "Telefon-Yengil"
+CONTEXTS = (CTX_DESK, CTX_BUS, CTX_LIGHT)
+
+_schedule_lock = threading.Lock()
+
+
+# --------------------------------------------------------------------------- small helpers
+
+@dataclass
+class Block:
+    start: datetime
+    end: datetime
+    type: str
+    label: str = ""
+    id: str = ""
+
+    def contains(self, moment: datetime) -> bool:
+        return self.start <= moment < self.end
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start.strftime("%H:%M"),
+            "end": self.end.strftime("%H:%M"),
+            "type": self.type,
+            "label": self.label,
+        }
+
+
+@dataclass
+class Slot:
+    id: str
+    start: datetime
+    end: datetime
+    tier: str  # golden | light | general | bus
+    context: str
+
+    @property
+    def minutes(self) -> int:
+        return int((self.end - self.start).total_seconds() // 60)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "start": self.start.strftime("%H:%M"),
+            "end": self.end.strftime("%H:%M"),
+            "duration_mins": self.minutes,
+            "recommended_context": self.context,
+            "tier": self.tier,
+        }
+
+
+_HM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def _check_hm(value: Any) -> str:
+    text = str(value or "").strip()
+    match = _HM_RE.match(text)
+    if not match:
+        raise ValueError("vaqt HH:MM formatida bo'lishi kerak: %r" % (value,))
+    return "%02d:%s" % (int(match.group(1)), match.group(2))
+
+
+def _at(day: date, hm: str) -> datetime:
+    hour, minute = hm.split(":")
+    return datetime(day.year, day.month, day.day, int(hour), int(minute), tzinfo=TZ)
+
+
+def day_key(day: date) -> str:
+    return DAYS[day.weekday()]
+
+
+def normalize_day(value: Any) -> str | None:
+    if value is None or str(value).strip() == "":
+        return None
+    text = str(value).strip().lower()
+    text = DAY_ALIASES.get(text, text)
+    key = text[:3]
+    if key not in DAYS:
+        raise ValueError("noma'lum kun: %r" % (value,))
+    return key
+
+
+def next_date_for(key: str, today: date) -> date:
+    return today + timedelta(days=(DAYS.index(key) - today.weekday()) % 7)
+
+
+# --------------------------------------------------------------------------- schedule.json
+
+def load_schedule(path: str | None = None) -> dict[str, Any]:
+    with _schedule_lock, open(path or SCHEDULE_PATH, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def save_schedule(schedule: dict[str, Any], path: str | None = None) -> None:
+    """Atomic write, so a crash can never leave a half-written schedule."""
+    path = path or SCHEDULE_PATH
+    with _schedule_lock:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(schedule, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
+def _prune_overrides(schedule: dict[str, Any], today: date) -> None:
+    keep_from = (today - timedelta(days=14)).isoformat()
+    overrides = schedule.setdefault("overrides", {})
+    for key in [k for k in overrides if k < keep_from]:
+        del overrides[key]
+
+
+def update_schedule_from_user(
+    op: str,
+    scope: str = "today",
+    day: str | None = None,
+    block_type: str | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    label: str | None = None,
+    minutes: int | None = None,
+    today: date | None = None,
+    path: str | None = None,
+) -> str:
+    """Apply a user's schedule change and persist it. Returns a short Uzbek summary.
+
+    op: cancel | add | set_time | set_transit
+    scope: "today" (a one-day override for the target date) or "permanent" (edits the weekly template).
+    """
+    today = today or datetime.now(TZ).date()
+    op = str(op or "").strip().lower()
+    scope = str(scope or "today").strip().lower()
+    if scope not in ("today", "permanent"):
+        raise ValueError("scope 'today' yoki 'permanent' bo'lishi kerak")
+    schedule = load_schedule(path)
+    key = normalize_day(day) or day_key(today)
+    target = next_date_for(key, today) if scope == "today" else None
+    if scope == "today" and day is None:
+        target, key = today, day_key(today)
+    overrides = schedule.setdefault("overrides", {})
+
+    def _override() -> dict[str, Any]:
+        return overrides.setdefault(target.isoformat(), {})
+
+    if op in ("cancel", "add", "set_time"):
+        if block_type not in BLOCK_TYPES:
+            raise ValueError("block_type quyidagilardan biri bo'lishi kerak: %s" % ", ".join(BLOCK_TYPES))
+
+    if op == "cancel":
+        if scope == "today":
+            types = _override().setdefault("cancel_types", [])
+            if block_type not in types:
+                types.append(block_type)
+            summary = "%s (%s) bekor qilindi: %s" % (block_type, key, target.isoformat())
+        else:
+            removed = 0
+            for block in list(schedule["blocks"]):
+                if block["type"] == block_type and key in block["days"]:
+                    block["days"] = [d for d in block["days"] if d != key]
+                    removed += 1
+                    if not block["days"]:
+                        schedule["blocks"].remove(block)
+            if not removed:
+                raise ValueError("%s uchun %s kunida blok topilmadi" % (block_type, key))
+            summary = "%s har haftalik jadvaldan %s kuni uchun olib tashlandi" % (block_type, key)
+
+    elif op == "add":
+        s, e = _check_hm(start), _check_hm(end)
+        if s >= e:
+            raise ValueError("tugash vaqti boshlanishdan keyin bo'lishi kerak")
+        if scope == "today":
+            _override().setdefault("add", []).append(
+                {"type": block_type, "start": s, "end": e, "label": label or block_type}
+            )
+        else:
+            schedule["blocks"].append(
+                {"id": "u-" + uuid.uuid4().hex[:6], "type": block_type, "days": [key],
+                 "start": s, "end": e, "label": label or block_type}
+            )
+        summary = "%s qo'shildi: %s-%s (%s)" % (block_type, s, e, scope)
+
+    elif op == "set_time":
+        original = next(
+            (b for b in sorted(schedule["blocks"], key=lambda b: b["start"])
+             if b["type"] == block_type and key in b["days"]),
+            None,
+        )
+        if original is None:
+            raise ValueError("%s uchun %s kunida blok topilmadi" % (block_type, key))
+        s = _check_hm(start) if start else original["start"]
+        e = _check_hm(end) if end else original["end"]
+        if s >= e:
+            raise ValueError("tugash vaqti boshlanishdan keyin bo'lishi kerak")
+        if scope == "today":
+            ov = _override()
+            ov.setdefault("cancel_ids", []).append(original["id"])
+            ov.setdefault("add", []).append(
+                {"type": block_type, "start": s, "end": e, "label": original.get("label", block_type)}
+            )
+        else:
+            if len(original["days"]) > 1:  # split the shared template block so only this weekday changes
+                original["days"] = [d for d in original["days"] if d != key]
+                schedule["blocks"].append(
+                    dict(original, id="u-" + uuid.uuid4().hex[:6], days=[key], start=s, end=e)
+                )
+            else:
+                original["start"], original["end"] = s, e
+        summary = "%s vaqti %s-%s ga o'zgardi (%s)" % (block_type, s, e, scope)
+
+    elif op == "set_transit":
+        mins = int(minutes) if minutes is not None else 0
+        if not 5 <= mins <= 240:
+            raise ValueError("yo'l vaqti 5 dan 240 daqiqagacha bo'lishi kerak")
+        dyn = schedule.get("dynamic_transit", {})
+        if key not in dyn:
+            raise ValueError("%s kuni uchun dinamik yo'l bloki yo'q (faqat: %s)" % (key, ", ".join(dyn)))
+        dyn[key]["transit_mins"] = mins  # the new default: the user reported the real travel time
+        for ov in overrides.values():
+            ov.pop("transit_mins", None)
+        summary = "%s kuni yo'l vaqti %d daqiqaga yangilandi" % (key, mins)
+
+    else:
+        raise ValueError("noma'lum op: %r (cancel|add|set_time|set_transit)" % (op,))
+
+    _prune_overrides(schedule, today)
+    save_schedule(schedule, path)
+    return summary
+
+
+# --------------------------------------------------------------------------- prayer times
+
+def _solar_minutes(day: date) -> tuple[float, float]:
+    """(solar noon in local minutes after midnight, declination in radians) for Tashkent."""
+    n = day.timetuple().tm_yday
+    g = 2 * math.pi / 365 * (n - 1)
+    eqtime = 229.18 * (
+        0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
+        - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g)
+    )
+    decl = (
+        0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g)
+        - 0.006758 * math.cos(2 * g) + 0.000907 * math.sin(2 * g)
+        - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g)
+    )
+    utc_offset_min = TZ.utcoffset(datetime(day.year, day.month, day.day, 12)).total_seconds() / 60
+    noon = 720 - 4 * LON - eqtime + utc_offset_min
+    return noon, decl
+
+
+def compute_prayer_times(day: date, fajr_angle: float = 16.0, isha_angle: float = 15.0) -> dict[str, datetime]:
+    """Offline astronomical fallback for Tashkent (Hanafi Asr)."""
+    noon, decl = _solar_minutes(day)
+    lat = math.radians(LAT)
+
+    def hour_angle_minutes(altitude_deg: float) -> float:
+        a = math.radians(altitude_deg)
+        cos_h = (math.sin(a) - math.sin(lat) * math.sin(decl)) / (math.cos(lat) * math.cos(decl))
+        cos_h = max(-1.0, min(1.0, cos_h))
+        return math.degrees(math.acos(cos_h)) * 4
+
+    asr_alt = math.degrees(math.atan(1 / (2 + math.tan(abs(lat - decl)))))  # shadow factor 2 (Hanafi)
+    minutes = {
+        "Bomdod": noon - hour_angle_minutes(-fajr_angle),
+        "Peshin": noon + 1,
+        "Asr": noon + hour_angle_minutes(asr_alt),
+        "Shom": noon + hour_angle_minutes(-0.833),
+        "Xufton": noon + hour_angle_minutes(-isha_angle),
+    }
+    midnight = datetime(day.year, day.month, day.day, tzinfo=TZ)
+    return {name: midnight + timedelta(minutes=round(m)) for name, m in minutes.items()}
+
+
+_LABELS = {
+    "Bomdod": ("bomdod", "tong", "saharlik", "fajr"),
+    "Peshin": ("peshin", "dhuhr", "zuhr"),
+    "Asr": ("asr",),
+    "Shom": ("shom", "iftor", "maghrib"),
+    "Xufton": ("xufton", "hufton", "isha"),
+}
+
+
+def _times_from_json(payload: Any, day: date) -> dict[str, datetime] | None:
+    """islomapi.uz-style JSON: {"times": {"tong_saharlik": "06:12", "peshin": ..., "shom_iftor": ..., "hufton": ...}}"""
+    times = payload.get("times") if isinstance(payload, dict) else None
+    if not isinstance(times, dict):
+        return None
+    found: dict[str, datetime] = {}
+    for name, labels in _LABELS.items():
+        for key, value in times.items():
+            if any(key.lower().startswith(label) for label in labels) and _HM_RE.match(str(value).strip()):
+                found[name] = _at(day, _check_hm(value))
+                break
+    return found if len(found) == 5 else None
+
+
+def _times_from_html(html: str, day: date) -> dict[str, datetime] | None:
+    """Last-resort scrape of the islom.uz page: label followed by an HH:MM time."""
+    text = re.sub(r"<[^>]+>", " ", html)
+    found: dict[str, datetime] = {}
+    for name, labels in _LABELS.items():
+        pattern = r"(?:%s)[^0-9]{0,60}?([01]?\d|2[0-3]):([0-5]\d)" % "|".join(labels)
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            found[name] = _at(day, "%02d:%s" % (int(match.group(1)), match.group(2)))
+    return found if len(found) == 5 else None
+
+
+def _plausible(times: dict[str, datetime]) -> bool:
+    ordered = [times[name] for name in PRAYERS]
+    return all(a < b for a, b in zip(ordered, ordered[1:])) and ordered[0].hour < 9 and ordered[-1].hour >= 17
+
+
+async def _fetch_online(day: date) -> dict[str, datetime] | None:
+    timeout = aiohttp.ClientTimeout(total=8)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        json_url = "https://islomapi.uz/api/daily?region=Toshkent&month=%d&day=%d" % (day.month, day.day)
+        try:
+            async with session.get(json_url) as resp:
+                if resp.status == 200:
+                    times = _times_from_json(await resp.json(content_type=None), day)
+                    if times and _plausible(times):
+                        return times
+        except Exception as exc:
+            log.warning("islomapi.uz prayer lookup failed: %s", exc)
+        try:
+            async with session.get("https://islom.uz/") as resp:
+                if resp.status == 200:
+                    times = _times_from_html(await resp.text(), day)
+                    if times and _plausible(times):
+                        return times
+        except Exception as exc:
+            log.warning("islom.uz prayer lookup failed: %s", exc)
+    return None
+
+
+def _read_cache() -> dict[str, Any]:
+    try:
+        with open(PRAYER_CACHE_PATH, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_cache(cache: dict[str, Any], today: date) -> None:
+    keep_from = (today - timedelta(days=7)).isoformat()
+    cache = {k: v for k, v in cache.items() if k >= keep_from}
+    try:
+        fd, tmp = tempfile.mkstemp(dir=_HERE, suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cache, fh)
+        os.replace(tmp, PRAYER_CACHE_PATH)
+    except OSError as exc:
+        log.warning("could not write prayer cache: %s", exc)
+
+
+_fallback_until: dict[str, datetime] = {}
+_fallback_memory: dict[str, dict[str, datetime]] = {}
+
+
+async def get_prayer_times(day: date | None = None) -> dict[str, Any]:
+    """{"times": {name: datetime}, "source": "islom.uz|cache|astronomical"}; cached per date."""
+    day = day or datetime.now(TZ).date()
+    iso = day.isoformat()
+    cache = await asyncio.to_thread(_read_cache)
+    if iso in cache:
+        times = {n: _at(day, hm) for n, hm in cache[iso]["times"].items()}
+        return {"times": times, "source": cache[iso].get("source", "cache")}
+
+    online = await _fetch_online(day)
+    if online:
+        cache[iso] = {"times": {n: t.strftime("%H:%M") for n, t in online.items()}, "source": "islom.uz"}
+        await asyncio.to_thread(_write_cache, cache, day)
+        return {"times": online, "source": "islom.uz"}
+
+    # Offline: use the astronomical calculation, but retry the network after an hour.
+    now = datetime.now(TZ)
+    if iso not in _fallback_memory or _fallback_until.get(iso, now) <= now:
+        _fallback_memory[iso] = compute_prayer_times(day)
+        _fallback_until[iso] = now + timedelta(hours=1)
+    return {"times": _fallback_memory[iso], "source": "astronomical"}
+
+
+# --------------------------------------------------------------------------- timeline
+
+def expand_blocks(schedule: dict[str, Any], day: date) -> list[Block]:
+    """Template blocks + dynamic transit + one-day overrides for `day` (no prayers/routines)."""
+    key = day_key(day)
+    override = schedule.get("overrides", {}).get(day.isoformat(), {})
+    cancel_ids = set(override.get("cancel_ids", []))
+    cancel_types = set(override.get("cancel_types", []))
+    out: list[Block] = []
+
+    for b in schedule.get("blocks", []):
+        if key not in b.get("days", []) or b["id"] in cancel_ids or b["type"] in cancel_types:
+            continue
+        start, end = _at(day, b["start"]), _at(day, b["end"])
+        if end > start:
+            out.append(Block(start, end, b["type"], b.get("label", ""), b["id"]))
+
+    dyn = schedule.get("dynamic_transit", {}).get(key)
+    if dyn and "commute_bus" not in cancel_types:
+        mins = int(override.get("transit_mins", dyn.get("transit_mins", 60)))
+        start = _at(day, dyn["start"])
+        arrive = start + timedelta(minutes=mins)
+        rest_end = _at(day, dyn["rest_until"])
+        out.append(Block(start, arrive, "commute_bus", dyn.get("label", "Yo'l"), "dyn-bus-" + key))
+        if rest_end > arrive and "social_rest" not in cancel_types:
+            out.append(Block(arrive, rest_end, "social_rest", "Do'stlar bilan dam olish", "dyn-rest-" + key))
+
+    for i, extra in enumerate(override.get("add", [])):
+        start, end = _at(day, extra["start"]), _at(day, extra["end"])
+        if end > start:
+            out.append(Block(start, end, extra["type"], extra.get("label", ""), "ov-%d" % i))
+    return out
+
+
+def prayer_blocks(prayers: dict[str, datetime]) -> list[Block]:
+    """30 protected minutes per prayer: 15 min Tahorat (wudu) before Adhan + 15 min Namoz."""
+    blocks = []
+    for name in PRAYERS:
+        adhan = prayers.get(name)
+        if adhan is None:
+            continue
+        blocks.append(
+            Block(adhan - timedelta(minutes=WUDU_MINS), adhan + timedelta(minutes=PRAYER_MINS),
+                  "prayer_wudu", "%s: Tahorat + Namoz" % name, "prayer-" + name)
+        )
+    return blocks
+
+
+def quran_start(schedule: dict[str, Any], day: date, prayers: dict[str, datetime]) -> datetime:
+    """Shom + 25 min; moved to 10 min after Arabic class when the recitation would collide with it."""
+    cfg = schedule["routines"]["evening_quran"]
+    start = prayers["Shom"] + timedelta(minutes=cfg.get("offset_after_shom", 25))
+    length = timedelta(minutes=cfg.get("mins", 15))
+    for block in expand_blocks(schedule, day):
+        if block.type == "arabic" and start < block.end and start + length > block.start:
+            start = max(start, block.end + timedelta(minutes=cfg.get("after_arabic_gap", 10)))
+    return start
+
+
+def routine_blocks(schedule: dict[str, Any], day: date, prayers: dict[str, datetime]) -> list[Block]:
+    routines = schedule.get("routines", {})
+    out: list[Block] = []
+    morning = routines.get("morning")
+    if morning:
+        out.append(Block(_at(day, morning["start"]), _at(day, morning["end"]), "routine", "Ertalabki rutina", "routine-morning"))
+    if "evening_quran" in routines and "Shom" in prayers:
+        start = quran_start(schedule, day, prayers)
+        out.append(Block(start, start + timedelta(minutes=routines["evening_quran"].get("mins", 15)),
+                         "routine", "Qur'on tilovati", "routine-quran"))
+    night = routines.get("night")
+    if night:
+        start = _at(day, night["time"])
+        out.append(Block(start, start + timedelta(minutes=night.get("mins", 5)), "routine", "Ertangi sumka", "routine-night"))
+    return out
+
+
+def _parse_task_start(value: Any) -> datetime | None:
+    """Notion date start -> aware datetime, only when it carries a time of day."""
+    text = str(value or "")
+    if len(text) <= 10:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=TZ)).astimezone(TZ)
+
+
+def task_blocks(tasks: list[dict[str, Any]] | None, now: datetime) -> list[Block]:
+    """Unfinished Notion tasks explicitly scheduled for a future time today occupy their slot."""
+    out = []
+    for task in tasks or []:
+        start = _parse_task_start(task.get("start"))
+        if start is None or task.get("status") == "Done" or start < now or start.date() != now.date():
+            continue
+        out.append(Block(start, start + timedelta(minutes=max(int(task.get("mins") or 0), 5)),
+                         "task", task.get("name", ""), "task-" + str(task.get("id", ""))))
+    return out
+
+
+def _subtract(interval: tuple[datetime, datetime], busy: list[Block]) -> list[tuple[datetime, datetime]]:
+    pieces = [interval]
+    for block in sorted(busy, key=lambda b: b.start):
+        nxt = []
+        for lo, hi in pieces:
+            if block.end <= lo or block.start >= hi:
+                nxt.append((lo, hi))
+                continue
+            if block.start > lo:
+                nxt.append((lo, block.start))
+            if block.end < hi:
+                nxt.append((block.end, hi))
+        pieces = nxt
+    return pieces
+
+
+def compute_slots(
+    day: date,
+    now: datetime,
+    busy: list[Block],
+    tags: list[Block],
+    day_start: str,
+    day_end: str,
+    min_slot_mins: int,
+) -> list[Slot]:
+    """Free desk/phone time from `now` to day end: busy blocks subtracted, then labelled by tag window."""
+    lo = max(_at(day, day_start), now.replace(second=0, microsecond=0))
+    hi = _at(day, day_end)
+    if hi <= lo:
+        return []
+    golden = [t for t in tags if t.type == "golden_focus"]
+    light = [t for t in tags if t.type == "light_study"]
+
+    def tier_at(moment: datetime) -> str:
+        if any(t.contains(moment) for t in golden):
+            return "golden"
+        if any(t.contains(moment) for t in light):
+            return "light"
+        return "general"
+
+    slots: list[Slot] = []
+    for free_lo, free_hi in _subtract((lo, hi), busy):
+        points = {free_lo, free_hi}
+        for tag in tags:
+            for edge in (tag.start, tag.end):
+                if free_lo < edge < free_hi:
+                    points.add(edge)
+        ordered = sorted(points)
+        segments: list[list[Any]] = []
+        for a, b in zip(ordered, ordered[1:]):
+            tier = tier_at(a)
+            if segments and segments[-1][2] == tier and segments[-1][1] == a:
+                segments[-1][1] = b
+            else:
+                segments.append([a, b, tier])
+        for a, b, tier in segments:
+            if (b - a) >= timedelta(minutes=min_slot_mins):
+                ctx = CTX_DESK if tier in ("golden", "light") else CTX_LIGHT
+                slots.append(Slot("", a, b, tier, ctx))
+    return slots
+
+
+def compute_bus_slots(now: datetime, commutes: list[Block], protected: list[Block], min_mins: int = 15) -> list[Slot]:
+    """Bus rides (audio/vocab/theory only) minus prayer buffers, from `now` on."""
+    out: list[Slot] = []
+    now = now.replace(second=0, microsecond=0)
+    for ride in commutes:
+        lo = max(ride.start, now)
+        if ride.end <= lo:
+            continue
+        for a, b in _subtract((lo, ride.end), protected):
+            if (b - a) >= timedelta(minutes=min_mins):
+                out.append(Slot("", a, b, "bus", CTX_BUS))
+    return out
+
+
+def window_at(now: datetime, blocks: list[Block]) -> tuple[str, Block | None]:
+    for wtype in WINDOW_PRIORITY:
+        hits = [b for b in blocks if b.type == wtype and b.contains(now)]
+        if hits:
+            return wtype, min(hits, key=lambda b: b.end)
+    return "free", None
+
+
+def build_time_context(
+    schedule: dict[str, Any],
+    prayers: dict[str, datetime],
+    now: datetime,
+    tasks: list[dict[str, Any]] | None = None,
+    prayer_source: str = "",
+) -> tuple[dict[str, Any], list[Slot]]:
+    """Pure computation: returns (JSON-able context, slot objects) for `now`."""
+    day = now.date()
+    template = expand_blocks(schedule, day)
+    prayer = prayer_blocks(prayers)
+    routines = routine_blocks(schedule, day, prayers)
+    tagged = [b for b in template if b.type in TAG_TYPES]
+    commutes = [b for b in template if b.type == "commute_bus"]
+    scheduled = task_blocks(tasks, now)
+
+    busy = [b for b in template if b.type not in TAG_TYPES] + prayer + routines + scheduled
+    free = compute_slots(
+        day, now, busy, tagged,
+        schedule.get("day_start", "06:00"), schedule.get("day_end", "22:30"),
+        int(schedule.get("min_slot_mins", 20)),
+    )
+    bus = compute_bus_slots(now, commutes, prayer)
+    for index, slot in enumerate(free + bus, start=1):
+        slot.id = "S%d" % index
+
+    everything = template + prayer + routines
+    wtype, active = window_at(now, everything)
+    recommended = None
+    if wtype == "commute_bus":
+        recommended = CTX_BUS
+    elif wtype == "golden_focus":
+        recommended = CTX_DESK
+    elif wtype == "light_study":
+        recommended = CTX_DESK
+    elif wtype == "free":
+        current = next((s for s in free if s.start <= now < s.end), None)
+        recommended = current.context if current else None
+
+    upcoming = sorted((b for b in everything if b.start > now and b.type not in TAG_TYPES), key=lambda b: b.start)
+    context = {
+        "now": now.strftime("%Y-%m-%d %H:%M (%A)"),
+        "weekday": day_key(day),
+        "window_type": wtype,
+        "window_label": active.label if active else "",
+        "window_ends": active.end.strftime("%H:%M") if active else None,
+        "recommended_context": recommended,
+        "prayer_times": {n: prayers[n].strftime("%H:%M") for n in PRAYERS if n in prayers},
+        "prayer_source": prayer_source,
+        "protected_prayer_blocks": [b.to_dict() for b in prayer],
+        "free_slots": [s.to_dict() for s in free],
+        "bus_slots": [s.to_dict() for s in bus],
+        "total_free_mins": sum(s.minutes for s in free),
+        "next_events": [b.to_dict() for b in upcoming[:4]],
+        "schedule_today": [b.to_dict() for b in sorted(everything, key=lambda b: b.start)],
+    }
+    return context, free + bus
+
+
+# slot objects of the latest computation, so callers that need to place tasks can reuse them
+async def get_current_time_context(
+    tasks: list[dict[str, Any]] | None = None, now: datetime | None = None
+) -> dict[str, Any]:
+    """Current window type plus the exact free slots left today (pre-computed, never LLM-derived)."""
+    context, _ = await get_time_context_and_slots(tasks, now)
+    return context
+
+
+async def get_time_context_and_slots(
+    tasks: list[dict[str, Any]] | None = None, now: datetime | None = None
+) -> tuple[dict[str, Any], list[Slot]]:
+    now = now or datetime.now(TZ)
+    schedule = await asyncio.to_thread(load_schedule)
+    prayers = await get_prayer_times(now.date())
+    return build_time_context(schedule, prayers["times"], now, tasks, prayers["source"])
+
+
+# --------------------------------------------------------------------------- task placement
+
+def _compatible(context: str, slot: Slot) -> bool:
+    if context == slot.context:
+        return True
+    return context == CTX_LIGHT and slot.tier in ("light", "general")
+
+
+def place_tasks(proposed: list[dict[str, Any]], slots: list[Slot]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Fit LLM-proposed tasks into real slots. Python decides every start time.
+
+    A task goes to its preferred `slot_id` first, then to any compatible slot; the slot's context must
+    match (desk tasks never land on the bus, bus tasks never on the desk). Tasks that do not fit are dropped.
+    """
+    cursor = {s.id: s.start for s in slots}
+    by_id = {s.id: s for s in slots}
+    placed: list[dict[str, Any]] = []
+    dropped: list[str] = []
+    for item in proposed:
+        name = str(item.get("task_name") or "").strip()
+        context = item.get("context")
+        try:
+            mins = int(item.get("planned_mins"))
+        except (TypeError, ValueError):
+            mins = 0
+        if not name or context not in CONTEXTS or mins < 5:
+            dropped.append(name or "?")
+            continue
+        mins = min(mins, 180)
+        preferred = by_id.get(item.get("slot_id"))
+        order = ([preferred] if preferred and _compatible(context, preferred) else []) + [
+            s for s in slots if s is not preferred and _compatible(context, s)
+        ]
+        done = False
+        for slot in order:
+            start = cursor[slot.id]
+            room = int((slot.end - start).total_seconds() // 60)
+            if room >= mins:
+                use = mins
+            elif room >= 20 and slot is order[0]:  # shrink a task rather than lose it
+                use = room
+            else:
+                continue
+            end = start + timedelta(minutes=use)
+            cursor[slot.id] = end
+            placed.append(
+                {"task_name": name, "planned_mins": use, "context": context,
+                 "start": start, "end": end, "slot_id": slot.id, "goal": item.get("goal", "")}
+            )
+            done = True
+            break
+        if not done:
+            dropped.append(name)
+    return placed, dropped
+
+
+# --------------------------------------------------------------------------- formatting
+
+def format_slots(time_ctx: dict[str, Any]) -> str:
+    lines = []
+    for s in time_ctx.get("free_slots", []):
+        lines.append("• %s–%s (%d daq) — %s" % (s["start"], s["end"], s["duration_mins"], s["recommended_context"]))
+    for s in time_ctx.get("bus_slots", []):
+        lines.append("• %s–%s (%d daq) — %s" % (s["start"], s["end"], s["duration_mins"], s["recommended_context"]))
+    return "\n".join(lines) if lines else "• Bugun bo'sh oyna qolmadi"
+
+
+def format_prayers(time_ctx: dict[str, Any]) -> str:
+    return " · ".join("%s %s" % (n, t) for n, t in time_ctx.get("prayer_times", {}).items())
+
+
+def format_placed(placed: list[dict[str, Any]]) -> str:
+    return "\n".join(
+        "• %s–%s · %s · %s (%d daq)"
+        % (p["start"].strftime("%H:%M"), p["end"].strftime("%H:%M"), p["context"], p["task_name"], p["planned_mins"])
+        for p in placed
+    )

@@ -3,24 +3,35 @@ import asyncio
 import json
 import logging
 import os
+import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+import routines
+from ai_service import generate_ai_response, parse_json
 from notion_service import (
     add_task_to_notion,
     add_token_or_penalty,
     get_recent_focus_minutes,
+    get_strategist_context,
     get_today_tasks,
     update_task_status,
 )
+from planner import propose_plan, render_plan, save_placed_tasks
 from scheduler import create_scheduler
+from strategist import (
+    format_prayers,
+    format_slots,
+    get_time_context_and_slots,
+    update_schedule_from_user,
+)
 from webhook_server import start_webhook_server
 
 load_dotenv()
@@ -33,50 +44,77 @@ PC_CONTEXT = "Kompyuter-Fokus"
 FOCUS_WINDOW_HOURS = 2
 MIN_FOCUS_RATIO = 0.5
 PROOF_WINDOW = timedelta(minutes=30)
+PLAN_TTL = timedelta(minutes=45)
 
 # Set when a computer-task claim was rejected; the next voice message inside the window counts as proof.
 _proof_until: datetime | None = None
+# /plan proposals waiting for the "create in Notion" button: id -> {"placed": [...], "expires": datetime}
+PENDING_PLANS: dict = {}
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
 SYSTEM_PROMPT = """
-Sen foydalanuvchining shaxsiy AI Strategi, Nazoratchisi va Qattiqqo'l Ustozi (Life OS Coach) san.
-Hozirgi vaqt (Toshkent): {now}.
-Bugungi Notion'dagi mavjud vazifalar: {tasks_json}
+Sen foydalanuvchining shaxsiy AI Strategi (hayot, intizom, o'qish va karyera o'tishi bo'yicha qattiqqo'l, \
+lekin qo'llab-quvvatlovchi ustoz) san. Faqat SHAXSIY hayot: intizom, o'qish, arab tili, ibodat, karyera / ML portfolio. \
+Ish joyidagi (workplace) ma'lumotlar yoki inventar yozuvlarini hech qachon yuritma — ish vaqti faqat "band" vaqt.
+Javobing qisqa, aniq, o'zbek tilida.
 
-Foydalanuvchi senga ovozli yoki matnli xabar yuboradi (masalan: qilgan ishini aytadi yoki yangi vazifa qo'shadi).
-Sen xabarni tahlil qilib, FAQAT quyidagi JSON formatda javob qaytar:
-{{
+HOZIRGI VAQT (Toshkent): __NOW__
+
+STRATEGIK KONTEKST (Notion, jonli):
+__STRATEGIST__
+
+VAQT KONTEKSTI (Python hisoblagan; oyna turi, namoz bloklari va aniq bo'sh oynalar):
+__TIME__
+
+QOIDALAR:
+1. Vaqtni O'ZING hisoblama va ayirma. Faqat `free_slots` va `bus_slots` ichidagi tayyor oynalardan foydalan. \
+Namoz+tahorat bloklari (`protected_prayer_blocks`) himoyalangan — hech qachon ularga vazifa qo'yma.
+2. Foydalanuvchi xabaridan quyidagi amallarni bajar (kerak bo'lmasa bo'sh ro'yxat):
+   - add_task: yangi vazifa; qilib bo'lgan ishni aytsa status="Done"; har 60 daqiqa fokus uchun +20 daqiqa "Mukofot Tokeni" (log_token).
+   - complete_task: ro'yxatdagi vazifani yakunlash (page_id ro'yxatdan).
+   - log_token: token / jazo yozuvi.
+   - update_schedule: foydalanuvchi jadval yoki yo'l vaqtini o'zgartirsa. Masalan "Bugun dars bekor bo'ldi" -> \
+op="cancel", block_type="university", scope="today"; "Do'stimnikiga 50 daqiqada yetib keldim" -> op="set_transit", \
+minutes=50, day=bugungi kun (fri/sat), scope="permanent"; "Payshanba dars 17:00 da boshlanadi" -> op="set_time", \
+block_type="university", day="thu", start="17:00", scope="permanent".
+3. `coach_reply` OXIRIDA doim joriy oynaga mos AYNAN BITTA aniq tavsiya bo'lsin:
+   - window_type=golden_focus yoki recommended_context="Kompyuter-Fokus" -> P1/P2 maqsadlarga bog'liq yuqori samarali karyera / ML portfolio vazifasi;
+   - window_type=commute_bus -> arab tili lug'ati yoki universitet nazariyasi (audio/telefon). HECH QACHON kompyuter vazifasi emas;
+   - window_type=prayer_wudu -> avval tahorat va namoz, vazifa berma;
+   - work / university / arabic -> hozir band, keyingi bo'sh oynani (`free_slots`) ayt;
+   - window_type=walking -> faqat yurish, o'qish vazifasi yo'q;
+   - social_rest -> dam olish, vazifa berma; free -> keyingi mos oynadagi vazifa.
+   Token balansi yoki priority lock (`lock`) bo'lsa, qisqa eslatib o't.
+4. Faqat quyidagi JSON formatda javob ber:
+{
   "actions": [
-    {{
-      "type": "complete_task",
-      "page_id": "mavjud vazifa id si (agar ro'yxatda bo'lsa)",
-      "task_name": "vazifa nomi",
-      "actual_mins": 60,
-      "proof_note": "qisqa dalil/izoh"
-    }},
-    {{
-      "type": "create_task",
-      "task_name": "yangi vazifa nomi",
-      "planned_mins": 45,
-      "actual_mins": 0,
-      "context": "Kompyuter-Fokus | Yo'lda-Avtobus | Telefon-Yengil",
-      "status": "To Do | Done",
-      "proof_note": ""
-    }},
-    {{
-      "type": "token_penalty",
-      "entry_type": "Mukofot Tokeni | Jazo-Cheklov",
-      "reason": "sababi",
-      "minutes": 20
-    }}
+    {"type": "add_task", "task_name": "...", "planned_mins": 45, "actual_mins": 0,
+     "context": "Kompyuter-Fokus | Yo'lda-Avtobus | Telefon-Yengil", "status": "To Do | Done", "proof_note": ""},
+    {"type": "complete_task", "page_id": "...", "task_name": "...", "actual_mins": 60, "proof_note": "qisqa dalil"},
+    {"type": "log_token", "entry_type": "Mukofot Tokeni | Jazo-Cheklov", "reason": "sababi", "minutes": 20},
+    {"type": "update_schedule", "op": "cancel | add | set_time | set_transit", "scope": "today | permanent",
+     "day": "mon|tue|wed|thu|fri|sat|sun yoki null",
+     "block_type": "work | university | arabic | commute_bus | walking | golden_focus | light_study | social_rest",
+     "start": "HH:MM", "end": "HH:MM", "label": "", "minutes": 50}
   ],
-  "coach_reply": "O'zbek tilida qisqa, aniq, qattiqqo'l lekin adolatli mentor javobi"
-}}
-Agar foydalanuvchi yangi qilib bo'lgan ishini aytsa va u ro'yxatda yo'q bo'lsa, uni 'create_task' bilan status='Done' qilib qo'sh va har 60 daqiqa fokus uchun +20 daqiqa 'Mukofot Tokeni' ber.
+  "coach_reply": "..."
+}
 """
+
+
+async def build_system_prompt():
+    """Fresh Notion context + deterministic time context for every message. Returns (prompt, ctx)."""
+    ctx = await get_strategist_context()
+    time_ctx, _ = await get_time_context_and_slots(ctx.get("today_tasks"))
+    prompt = (
+        SYSTEM_PROMPT.replace("__NOW__", time_ctx["now"])
+        .replace("__STRATEGIST__", json.dumps(ctx, ensure_ascii=False, default=str))
+        .replace("__TIME__", json.dumps(time_ctx, ensure_ascii=False, default=str))
+    )
+    return prompt, ctx
 
 
 async def process_with_gemini(
@@ -84,30 +122,28 @@ async def process_with_gemini(
     audio_bytes: bytes | None = None,
     image_bytes: bytes | None = None,
 ):
-    tasks = await get_today_tasks()
-    now_str = datetime.now(TZ).strftime("%Y-%m-%d %H:%M (%A)")
-    prompt = SYSTEM_PROMPT.format(now=now_str, tasks_json=json.dumps(tasks, ensure_ascii=False))
+    """Everyday interaction: fast model (gemini-3.5-flash-lite). Returns (parsed answer, today's tasks)."""
+    prompt, ctx = await build_system_prompt()
 
-    contents = [prompt]
     if audio_bytes:
-        contents.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/ogg"))
-        contents.append("Ushbu ovozli xabarni tinglab, kerakli amallarni JSON ko'rinishida bajar.")
+        contents = [
+            types.Part.from_bytes(data=audio_bytes, mime_type="audio/ogg"),
+            "Ushbu ovozli xabarni tinglab, kerakli amallarni JSON ko'rinishida bajar.",
+        ]
     elif image_bytes:
-        contents.append(types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"))
-        contents.append(
+        contents = [
+            types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
             "Foydalanuvchi bajarilgan ish DALILI sifatida rasm yubordi"
             + (f" (izoh: {user_text})" if user_text else "")
-            + ". Rasmni tahlil qilib, kerakli amallarni JSON ko'rinishida bajar."
-        )
+            + ". Rasmni tahlil qilib, kerakli amallarni JSON ko'rinishida bajar.",
+        ]
     else:
-        contents.append(f"Foydalanuvchi xabari: {user_text}")
+        contents = [f"Foydalanuvchi xabari: {user_text}"]
 
-    response = ai_client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=contents,
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
+    text = await generate_ai_response(
+        ai_client, contents, system=prompt, deep_strategy=False, json_mode=True
     )
-    return json.loads(response.text), tasks
+    return parse_json(text), ctx.get("today_tasks") or None
 
 
 async def _telemetry_mismatch(actual_mins: int) -> bool:
@@ -119,7 +155,7 @@ async def _telemetry_mismatch(actual_mins: int) -> bool:
 
 
 async def execute_actions(data: dict, tasks: list | None = None, proof_provided: bool = False) -> list[str]:
-    """Run the model's actions. Returns user-facing warnings (e.g. telemetry mismatches)."""
+    """Run the model's actions. Returns user-facing notes (telemetry warnings, schedule changes)."""
     global _proof_until
     if tasks is None:
         tasks = await get_today_tasks()
@@ -137,7 +173,7 @@ async def execute_actions(data: dict, tasks: list | None = None, proof_provided:
                 task = by_id.get(act.get("page_id"))
                 is_pc = bool(task) and task.get("context") == PC_CONTEXT
                 name = (task or {}).get("name") or act.get("task_name", "vazifa")
-            elif atype == "create_task" and act.get("status") == "Done":
+            elif atype in ("add_task", "create_task") and act.get("status") == "Done":
                 is_pc = act.get("context", PC_CONTEXT) == PC_CONTEXT
                 name = act.get("task_name", "vazifa")
             else:
@@ -167,7 +203,7 @@ async def execute_actions(data: dict, tasks: list | None = None, proof_provided:
                 actual_mins=act.get("actual_mins", 0),
                 proof_note=act.get("proof_note", ""),
             )
-        elif atype == "create_task":
+        elif atype in ("add_task", "create_task"):
             await add_task_to_notion(
                 task_name=act.get("task_name", "Yangi vazifa"),
                 planned_mins=act.get("planned_mins", 30),
@@ -176,7 +212,7 @@ async def execute_actions(data: dict, tasks: list | None = None, proof_provided:
                 status="To Do" if i in rejected else act.get("status", "To Do"),
                 proof_note=act.get("proof_note", ""),
             )
-        elif atype == "token_penalty":
+        elif atype in ("log_token", "token_penalty"):
             minutes = act.get("minutes", 0)
             entry_type = act.get("entry_type", "Mukofot Tokeni")
             if rejected and entry_type == "Mukofot Tokeni" and minutes:
@@ -186,11 +222,32 @@ async def execute_actions(data: dict, tasks: list | None = None, proof_provided:
                 entry_type=entry_type,
                 minutes=minutes,
             )
+        elif atype == "update_schedule":
+            try:
+                summary = await asyncio.to_thread(
+                    update_schedule_from_user,
+                    act.get("op"),
+                    act.get("scope") or "today",
+                    act.get("day"),
+                    act.get("block_type"),
+                    act.get("start"),
+                    act.get("end"),
+                    act.get("label"),
+                    act.get("minutes"),
+                )
+                warnings.append("🗓 Jadval yangilandi: " + summary)
+            except ValueError as exc:
+                warnings.append("⚠️ Jadval o'zgarmadi: " + str(exc))
     return warnings
 
 
 def _with_warnings(reply: str, warnings: list[str]) -> str:
     return "\n\n".join([reply] + warnings) if warnings else reply
+
+
+async def _answer(result: dict, tasks: list | None, proof: bool = False) -> str:
+    warnings = await execute_actions(result, tasks, proof_provided=proof)
+    return _with_warnings(result.get("coach_reply", "Bajarildi!"), warnings)
 
 
 @dp.message(Command("start", "status"))
@@ -208,6 +265,99 @@ async def cmd_status(message: Message):
     await message.answer("\n".join(lines), parse_mode="Markdown")
 
 
+@dp.message(Command("schedule"))
+async def cmd_schedule(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    tasks = await get_today_tasks(include_future=False)
+    time_ctx, _ = await get_time_context_and_slots(tasks)
+    timeline = "\n".join(
+        f"• {b['start']}–{b['end']} {b['label'] or b['type']}" for b in time_ctx["schedule_today"]
+    )
+    await message.answer(
+        f"🗓 Bugungi jadval ({time_ctx['now']})\nHozir: {time_ctx['window_type']}\n\n{timeline}\n\n"
+        f"🕌 {format_prayers(time_ctx)} (manba: {time_ctx['prayer_source']})\n\n"
+        f"🟢 Bo'sh oynalar:\n{format_slots(time_ctx)}"
+    )
+
+
+@dp.message(Command("plan"))
+async def cmd_plan(message: Message):
+    """Deep strategy: a realistic time-blocked plan for the rest of today, created in Notion on one click."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    wait_msg = await message.answer("🧠 Strategik reja tuzilmoqda...")
+    try:
+        ctx = await get_strategist_context()
+        time_ctx, slots = await get_time_context_and_slots(ctx.get("today_tasks"))
+        placed, dropped, comment = await propose_plan(
+            ai_client, ctx, time_ctx, slots,
+            "Bugunning qolgan qismi uchun real, vaqt bloklangan reja tuz (3-5 ta vazifa), P1/P2 maqsadlarga mos.",
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("/plan failed")
+        await wait_msg.edit_text("⚠️ Reja tuzib bo'lmadi. Birozdan keyin /plan ni qayta yuboring.")
+        return
+
+    text = render_plan(placed, dropped, comment, "🧭 Bugungi qolgan vaqt uchun reja:")
+    if not placed:
+        await wait_msg.edit_text(text)
+        return
+    now = datetime.now(TZ)
+    for key in [k for k, v in PENDING_PLANS.items() if v["expires"] < now]:
+        del PENDING_PLANS[key]
+    plan_id = uuid.uuid4().hex[:8]
+    PENDING_PLANS[plan_id] = {"placed": placed, "expires": now + PLAN_TTL}
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Notion'da yaratish", callback_data=f"plan:create:{plan_id}"),
+            InlineKeyboardButton(text="🚫 Bekor qilish", callback_data=f"plan:cancel:{plan_id}"),
+        ]]
+    )
+    await wait_msg.edit_text(text, reply_markup=keyboard)
+
+
+@dp.callback_query(F.data.startswith("plan:"))
+async def on_plan_button(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer()
+        return
+    _, action, plan_id = cb.data.split(":", 2)
+    plan = PENDING_PLANS.pop(plan_id, None)  # pop first: a double tap can never create tasks twice
+    if plan is None or plan["expires"] < datetime.now(TZ):
+        await cb.answer("Reja eskirgan. /plan ni qayta yuboring.", show_alert=True)
+        return
+    if action == "create":
+        count = await save_placed_tasks(plan["placed"])
+        suffix = f"\n\n✅ Notion'da {count} ta vazifa yaratildi."
+    else:
+        suffix = "\n\n🚫 Bekor qilindi."
+    if cb.message is not None:
+        await cb.message.edit_text((cb.message.text or "") + suffix, reply_markup=None)
+    await cb.answer("Tayyor")
+
+
+@dp.callback_query(F.data.startswith("rt:"))
+async def on_routine_toggle(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer()
+        return
+    message = cb.message
+    if message is None or message.reply_markup is None:
+        await cb.answer()
+        return
+    markup, all_done = routines.toggle(message.reply_markup, cb.data)
+    text = message.text or ""
+    finished = "\n\n🎉 Hammasi bajarildi!"
+    if all_done and finished not in text:
+        await message.edit_text(text + finished, reply_markup=markup)
+    elif not all_done and finished in text:
+        await message.edit_text(text.replace(finished, ""), reply_markup=markup)
+    else:
+        await message.edit_reply_markup(reply_markup=markup)
+    await cb.answer()
+
+
 @dp.message(F.voice)
 async def handle_voice(message: Message):
     global _proof_until
@@ -217,11 +367,15 @@ async def handle_voice(message: Message):
     file = await bot.get_file(message.voice.file_id)
     audio_io = await bot.download_file(file.file_path)
     proof = _proof_until is not None and datetime.now(TZ) <= _proof_until
-    result, tasks = await process_with_gemini(audio_bytes=audio_io.read())
-    if proof:
-        _proof_until = None
-    warnings = await execute_actions(result, tasks, proof_provided=proof)
-    await wait_msg.edit_text(_with_warnings(result.get("coach_reply", "Bajarildi!"), warnings))
+    try:
+        result, tasks = await process_with_gemini(audio_bytes=audio_io.read())
+        if proof:
+            _proof_until = None
+        reply = await _answer(result, tasks, proof)
+    except Exception:
+        logging.getLogger(__name__).exception("voice handling failed")
+        reply = "⚠️ Xabarni qayta ishlab bo'lmadi. Qaytadan yuboring."
+    await wait_msg.edit_text(reply)
 
 
 @dp.message(F.photo)
@@ -232,19 +386,27 @@ async def handle_photo(message: Message):
     wait_msg = await message.answer("📸 Dalil tahlil qilinmoqda...")
     file = await bot.get_file(message.photo[-1].file_id)
     image_io = await bot.download_file(file.file_path)
-    result, tasks = await process_with_gemini(user_text=message.caption, image_bytes=image_io.read())
-    _proof_until = None
-    warnings = await execute_actions(result, tasks, proof_provided=True)
-    await wait_msg.edit_text(_with_warnings(result.get("coach_reply", "Bajarildi!"), warnings))
+    try:
+        result, tasks = await process_with_gemini(user_text=message.caption, image_bytes=image_io.read())
+        _proof_until = None
+        reply = await _answer(result, tasks, proof=True)
+    except Exception:
+        logging.getLogger(__name__).exception("photo handling failed")
+        reply = "⚠️ Rasmni qayta ishlab bo'lmadi. Qaytadan yuboring."
+    await wait_msg.edit_text(reply)
 
 
 @dp.message(F.text)
 async def handle_text(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
-    result, tasks = await process_with_gemini(user_text=message.text)
-    warnings = await execute_actions(result, tasks)
-    await message.answer(_with_warnings(result.get("coach_reply", "Bajarildi!"), warnings))
+    try:
+        result, tasks = await process_with_gemini(user_text=message.text)
+        reply = await _answer(result, tasks)
+    except Exception:
+        logging.getLogger(__name__).exception("text handling failed")
+        reply = "⚠️ Xabarni qayta ishlab bo'lmadi. Qaytadan yuboring."
+    await message.answer(reply)
 
 
 async def main():
