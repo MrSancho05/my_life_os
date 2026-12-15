@@ -1,13 +1,15 @@
-"""Life OS Windows telemetry watcher + app blocker.
-
-Polls ActivityWatch for the active window, reports focus / distraction time to the
-Life OS server, and force-closes distraction apps while the token balance is locked.
-
-Usage:
-    pythonw pc_watcher.py          # background loop
-    python  pc_watcher.py --test   # one-shot diagnostics
-"""
 from __future__ import annotations
+
+# Life OS Windows telemetry watcher + app blocker (strict 1-Goal-1-App).
+#
+# Polls ActivityWatch for the active window, classifies it into exactly one approved goal
+# (or a distraction), reports the time to the Life OS server, and force-closes distractions
+# while the server says the token bank is locked.
+#
+# Usage:
+#     pythonw pc_watcher.py          # background loop
+#     python  pc_watcher.py --test   # one-shot diagnostics
+
 
 import json
 import logging
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 
 import requests
@@ -26,14 +29,38 @@ SERVER_URL = "http://<SERVER_IP>:8085"
 WEBHOOK_SECRET = "<WEBHOOK_SECRET>"
 AW_URL = "http://localhost:5600/api/0"
 
-FOCUS_APPS = {"pycharm64.exe", "code.exe", "cursor.exe", "windowsterminal.exe", "cmd.exe", "powershell.exe"}
-FOCUS_TITLE_KEYWORDS = ("google colab", "github", "jupyter", "localhost:5600")
+# Strict 1-Goal-1-App rules (lowercase app name / window title). Mirrors the server's classify_activity.
+GOAL_ML = "ML & Career"
+GOAL_UNI = "Universitet"
+GOAL_ENG = "Texnik Ingliz tili"
+GOAL_ADMIN = "Tizim boshqaruvi"
 
-DISTRACTION_APPS = {"telegram.exe", "discord.exe", "steam.exe"}
-DISTRACTION_SITES = ("youtube.com", "instagram.com", "tiktok.com", "facebook.com", "x.com", "youtube")
+ML_APPS = {"code.exe", "pycharm64.exe", "cursor.exe"}
+ML_TITLES = ("jupyter", "colab", "localhost:5600")
+UNI_TITLES = ("pdp", "lms", "hemis")                                                # browser only
+ENG_TITLES = ("scikit-learn", "docs.python", "pytorch", "arxiv", "huggingface")     # browser only
+NOTION_APPS = {"notion.exe"}
+NOTION_TITLES = ("notion",)                                                         # browser only
+TELEGRAM_APPS = {"telegram.exe"}
+TELEGRAM_TITLES = ("web.telegram.org", "t.me", "telegram web")                      # browser only
 
-# Never force-closed, whatever the window says.
-PROTECTED_APPS = {"explorer.exe", "python.exe", "pythonw.exe", "dwm.exe", "csrss.exe", "winlogon.exe"}
+BROWSERS = {
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "opera_gx.exe",
+    "vivaldi.exe", "browser.exe", "yandex.exe", "arc.exe",
+}
+
+# Windows shell / system / the watcher itself: never counted and never force-closed.
+SYSTEM_APPS = {
+    "", "unknown", "explorer.exe", "dwm.exe", "csrss.exe", "winlogon.exe", "logonui.exe", "lockapp.exe",
+    "searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe",
+    "applicationframehost.exe", "textinputhost.exe", "taskmgr.exe", "systemsettings.exe",
+    "python.exe", "pythonw.exe", "aw-qt.exe", "aw-server.exe", "aw-watcher-window.exe", "aw-watcher-afk.exe",
+}
+PROTECTED_APPS = SYSTEM_APPS
+
+TELEGRAM_GRACE_SECONDS = 180   # free Telegram time per visit; resets when you leave Telegram
+ADMIN_CAP_SECONDS = 600        # Tizim boshqaruvi (Notion) counts as focus for 10 min a day
+DAY_START_HOUR = 6             # the day rolls over at 06:00, like the server's token day
 
 POLL_SECONDS = 10
 FOCUS_REPORT_SECONDS = 300       # every 5 min of focus        -> POST minutes=5
@@ -125,21 +152,39 @@ def user_is_afk():
 
 # --------------------------------------------------------------------------- classification
 def _contains(text, keyword):
-    # Keyword must not be glued to other letters/digits ("x.com" must not match "dropbox.com").
+    # Keyword must not be glued to other letters/digits ("lms" must not match "films").
     return re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(keyword), text) is not None
 
 
-def classify(app, title):
-    """Return 'distraction', 'focus' or None. App rules win over title rules."""
-    if app in DISTRACTION_APPS:
-        return "distraction"
-    if app in FOCUS_APPS:
-        return "focus"
-    if any(_contains(title, kw) for kw in DISTRACTION_SITES):
-        return "distraction"
-    if any(_contains(title, kw) for kw in FOCUS_TITLE_KEYWORDS):
-        return "focus"
-    return None
+def _any(title, keywords):
+    return any(_contains(title, kw) for kw in keywords)
+
+
+def classify_window(app, title):
+    """Return (kind, goal): kind is 'focus', 'telegram', 'neutral' or 'distraction'."""
+    if app in SYSTEM_APPS:
+        return "neutral", None
+    is_browser = app in BROWSERS
+    if app in TELEGRAM_APPS or (is_browser and _any(title, TELEGRAM_TITLES)):
+        return "telegram", None
+    if app in ML_APPS or _any(title, ML_TITLES):
+        return "focus", GOAL_ML
+    if is_browser:
+        if _any(title, UNI_TITLES):
+            return "focus", GOAL_UNI
+        if _any(title, ENG_TITLES):
+            return "focus", GOAL_ENG
+        if _any(title, NOTION_TITLES):
+            return "focus", GOAL_ADMIN
+        return "distraction", None  # any other browser tab
+    if app in NOTION_APPS:
+        return "focus", GOAL_ADMIN
+    return "distraction", None  # any other unapproved app
+
+
+def local_day(now=None):
+    now = now or datetime.now()
+    return (now - timedelta(hours=DAY_START_HOUR)).strftime("%Y-%m-%d")
 
 
 # --------------------------------------------------------------------------- server
@@ -163,10 +208,13 @@ def send_activity(event):
     payload = {
         "device": "pc",
         "app": event["app"],
+        "title": (event.get("title") or "")[:300],
         "category": event["category"],
         "minutes": event["minutes"],
         "event_id": event["id"],  # the server ignores a repeated id, so a retry can never double count
     }
+    if event.get("goal"):
+        payload["goal"] = event["goal"]
     try:
         resp = requests.post(SERVER_URL + "/api/activity", json=payload, headers=_headers(), timeout=HTTP_TIMEOUT)
     except Exception as exc:
@@ -198,26 +246,53 @@ def kill_app(app):
 
 # --------------------------------------------------------------------------- persistent state
 def new_state():
-    return {"focus": {}, "distraction": {}, "pending": []}
+    return {
+        "day": local_day(),
+        "admin_secs": 0.0,      # Notion focus seconds used today (cap: ADMIN_CAP_SECONDS)
+        "telegram_secs": 0.0,   # seconds of the current Telegram visit (grace: TELEGRAM_GRACE_SECONDS)
+        "focus": {},            # goal -> {"secs", "app", "title"}
+        "distraction": {},      # app -> seconds
+        "titles": {},           # app -> last window title
+        "pending": [],          # events waiting to be delivered, in order
+    }
 
 
 def load_state():
     try:
         with open(STATE_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
-        state = new_state()
-        for key in ("focus", "distraction"):
-            state[key] = {str(k): float(v) for k, v in data.get(key, {}).items()}
-        state["pending"] = [
-            e for e in data.get("pending", [])
-            if isinstance(e, dict) and {"id", "app", "category", "minutes"} <= set(e)
-        ]
-        return state
     except FileNotFoundError:
         return new_state()
     except Exception as exc:
         log.error("could not read %s (%s); starting fresh", STATE_PATH, exc)
         return new_state()
+    state = new_state()
+    try:
+        state["day"] = str(data.get("day") or state["day"])
+        state["admin_secs"] = float(data.get("admin_secs", 0))
+        state["telegram_secs"] = float(data.get("telegram_secs", 0))
+        for key, value in data.get("focus", {}).items():
+            if isinstance(value, dict):
+                state["focus"][str(key)] = {
+                    "secs": float(value.get("secs", 0)),
+                    "app": str(value.get("app", "")),
+                    "title": str(value.get("title", "")),
+                }
+            else:  # state.json of the previous version: {app: seconds}
+                kind, goal = classify_window(str(key), "")
+                if kind == "focus":
+                    state["focus"][goal] = {"secs": float(value), "app": str(key), "title": ""}
+        for key, value in data.get("distraction", {}).items():
+            state["distraction"][str(key)] = float(value)
+        state["titles"] = {str(k): str(v) for k, v in data.get("titles", {}).items()}
+        state["pending"] = [
+            e for e in data.get("pending", [])
+            if isinstance(e, dict) and {"id", "app", "category", "minutes"} <= set(e)
+        ]
+    except Exception as exc:
+        log.error("state file %s is malformed (%s); starting fresh", STATE_PATH, exc)
+        return new_state()
+    return state
 
 
 def save_state(state):
@@ -234,15 +309,34 @@ def save_state(state):
         log.error("could not save state: %s", exc)
 
 
-# --------------------------------------------------------------------------- main loop
-def enqueue_completed(state, bank, category, threshold, minutes):
-    """Turn every completed interval in `bank` into a pending event (no network here)."""
-    while sum(bank.values()) >= threshold:
+# --------------------------------------------------------------------------- accounting
+def _trim_pending(state):
+    if len(state["pending"]) > MAX_PENDING_EVENTS:
+        del state["pending"][: len(state["pending"]) - MAX_PENDING_EVENTS]
+
+
+def enqueue_focus(state):
+    """Every completed 5 minutes of one goal becomes one focus event for that goal."""
+    for goal, bank in state["focus"].items():
+        while bank["secs"] >= FOCUS_REPORT_SECONDS:
+            state["pending"].append({
+                "id": uuid.uuid4().hex, "app": bank["app"], "title": bank["title"],
+                "category": "focus", "goal": goal, "minutes": FOCUS_REPORT_SECONDS // 60,
+            })
+            bank["secs"] -= FOCUS_REPORT_SECONDS
+    _trim_pending(state)
+
+
+def enqueue_distraction(state):
+    """Every completed minute of distraction (all apps together) becomes one 1-minute event."""
+    bank = state["distraction"]
+    while sum(bank.values()) >= DISTRACTION_REPORT_SECONDS:
         dominant = max(bank, key=bank.get)
-        state["pending"].append(
-            {"id": uuid.uuid4().hex, "app": dominant, "category": category, "minutes": minutes}
-        )
-        remaining = float(threshold)  # remove one interval's worth of time, dominant app first
+        state["pending"].append({
+            "id": uuid.uuid4().hex, "app": dominant, "title": state["titles"].get(dominant, ""),
+            "category": "distraction", "minutes": DISTRACTION_REPORT_SECONDS // 60,
+        })
+        remaining = float(DISTRACTION_REPORT_SECONDS)  # take one minute, dominant app first
         for key in sorted(bank, key=bank.get, reverse=True):
             take = min(bank[key], remaining)
             bank[key] -= take
@@ -251,8 +345,7 @@ def enqueue_completed(state, bank, category, threshold, minutes):
                 break
     for key in [k for k, v in bank.items() if v <= 1e-9]:
         del bank[key]
-    if len(state["pending"]) > MAX_PENDING_EVENTS:
-        del state["pending"][: len(state["pending"]) - MAX_PENDING_EVENTS]
+    _trim_pending(state)
 
 
 def deliver_pending(state):
@@ -267,12 +360,64 @@ def deliver_pending(state):
     return changed
 
 
+def bank_focus(state, goal, app, title, seconds):
+    bank = state["focus"].setdefault(goal, {"secs": 0.0, "app": app, "title": title})
+    bank["secs"] += seconds
+    bank["app"], bank["title"] = app, title  # the server re-classifies this window to the same goal
+
+
+def handle_distraction(state, app, title, seconds):
+    """Locked: close the app at once. Unlocked: bank the time (1 token minute per 60 s)."""
+    gate = get_token_balance()
+    if gate is not None and gate.get("locked") is True:
+        log.warning("locked (%s) and distracted by %s (%s): closing", gate.get("lock_reason"), app, title[:60])
+        kill_app(app)
+        return
+    state["distraction"][app] = state["distraction"].get(app, 0.0) + seconds
+    state["titles"][app] = title
+
+
+def process_window(state, window, elapsed):
+    """Apply one poll's worth of activity to the state (no network except the lock check)."""
+    today = local_day()
+    if state["day"] != today:
+        state["day"], state["admin_secs"] = today, 0.0
+    if window is None:
+        state["telegram_secs"] = 0.0
+        return None
+    app, title = window
+    kind, goal = classify_window(app, title)
+    if kind != "telegram":
+        state["telegram_secs"] = 0.0  # leaving Telegram resets the grace window
+
+    if kind == "telegram":
+        before = state["telegram_secs"]
+        state["telegram_secs"] = before + elapsed
+        over = state["telegram_secs"] - max(before, TELEGRAM_GRACE_SECONDS)
+        if over > 0:
+            handle_distraction(state, app, title, over)
+    elif kind == "focus" and goal == GOAL_ADMIN:
+        allowed = max(0.0, ADMIN_CAP_SECONDS - state["admin_secs"])
+        used = min(elapsed, allowed)
+        if used > 0:
+            state["admin_secs"] += used
+            bank_focus(state, goal, app, title, used)
+        if elapsed - used > 0:  # past the daily Notion cap
+            handle_distraction(state, app, title, elapsed - used)
+    elif kind == "focus":
+        bank_focus(state, goal, app, title, elapsed)
+    elif kind == "distraction":
+        handle_distraction(state, app, title, elapsed)
+    return kind, goal
+
+
 def run_loop():
     state = load_state()
     last = time.monotonic()
     log.info(
         "watcher started (server=%s, pending=%d, banked focus=%ds, distraction=%ds)",
-        SERVER_URL, len(state["pending"]), sum(state["focus"].values()), sum(state["distraction"].values()),
+        SERVER_URL, len(state["pending"]),
+        sum(b["secs"] for b in state["focus"].values()), sum(state["distraction"].values()),
     )
     while True:
         time.sleep(POLL_SECONDS)
@@ -281,24 +426,11 @@ def run_loop():
         last = now
         try:
             window = get_active_window()
-            if window is not None and not user_is_afk():
-                app, title = window
-                category = classify(app, title)
-                if category == "distraction":
-                    gate = get_token_balance()
-                    if gate is not None and gate.get("locked") is True:
-                        log.warning(
-                            "locked (%s) and distracted by %s (%s): closing",
-                            gate.get("lock_reason"), app, title[:60],
-                        )
-                        kill_app(app)
-                    else:
-                        state["distraction"][app] = state["distraction"].get(app, 0) + elapsed
-                elif category == "focus":
-                    state["focus"][app] = state["focus"].get(app, 0) + elapsed
-
-            enqueue_completed(state, state["focus"], "focus", FOCUS_REPORT_SECONDS, 5)
-            enqueue_completed(state, state["distraction"], "distraction", DISTRACTION_REPORT_SECONDS, 1)
+            if window is not None and user_is_afk():
+                window = None
+            process_window(state, window, elapsed)
+            enqueue_focus(state)
+            enqueue_distraction(state)
             save_state(state)  # every poll: queued events and banked seconds survive a reboot
             if deliver_pending(state):
                 save_state(state)
@@ -317,7 +449,8 @@ def run_test():
         window = get_active_window() if bucket else None
         if window:
             out("active window: app=%r title=%r" % window)
-            out("classified as: %s" % classify(*window))
+            kind, goal = classify_window(*window)
+            out("classified as: %s%s" % (kind, " -> %s" % goal if goal else ""))
         else:
             out("active window: none detected")
             ok = False

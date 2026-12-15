@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import uuid
+from urllib.parse import quote
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -45,6 +46,7 @@ FOCUS_WINDOW_HOURS = 2
 MIN_FOCUS_RATIO = 0.5
 PROOF_WINDOW = timedelta(minutes=30)
 PLAN_TTL = timedelta(minutes=45)
+PUBLIC_URL = os.getenv("PUBLIC_URL", "http://130.192.48.190:8085")
 
 # Set when a computer-task claim was rejected; the next voice message inside the window counts as proof.
 _proof_until: datetime | None = None
@@ -263,6 +265,22 @@ async def cmd_status(message: Message):
         icon = "✅" if t["status"] == "Done" else "⏳"
         lines.append(f"{icon} {t['name']} ({t['mins']} daq)")
     await message.answer("\n".join(lines), parse_mode="Markdown")
+
+
+@dp.message(Command("app"))
+async def cmd_app(message: Message):
+    """One tap to the analytics Mini App (served by the webhook server at /webapp)."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    if not secret:
+        await message.answer("⚠️ .env faylida WEBHOOK_SECRET sozlanmagan.")
+        return
+    url = "%s/webapp?secret=%s" % (PUBLIC_URL.rstrip("/"), quote(secret, safe=""))
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="📊 Life OS Dashboard", url=url)]]
+    )
+    await message.answer("📊 Analitika paneli — bir bosishda oching:", reply_markup=keyboard)
 
 
 @dp.message(Command("schedule"))

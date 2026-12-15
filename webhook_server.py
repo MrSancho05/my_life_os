@@ -3,12 +3,20 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import re
 
 from aiogram import Bot
 from aiohttp import web
 from dotenv import load_dotenv
 
-from notion_service import get_lock_state, get_token_balance, log_telemetry_event
+from notion_service import (
+    BUS_NUDGE_TEXT,
+    get_dashboard_data,
+    get_lock_state,
+    get_token_balance,
+    log_telemetry_event,
+    update_task_status,
+)
 
 load_dotenv()
 
@@ -18,9 +26,15 @@ WEBHOOK_HOST = "0.0.0.0"
 WEBHOOK_PORT = 8085
 MAX_MINUTES = 24 * 60
 MAX_EVENT_ID_LEN = 64
+MAX_TITLE_LEN = 300
+MAX_GOAL_LEN = 64
 
 VALID_DEVICES = ("pc", "phone")
-VALID_CATEGORIES = ("distraction", "focus")
+VALID_CATEGORIES = ("distraction", "focus", "commute")
+VALID_MODES = ("walking", "bus")
+NOTION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$")
+
+WEBAPP_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
 
 BOT_KEY = web.AppKey("bot", Bot)
 
@@ -45,73 +59,94 @@ async def auth_middleware(request: web.Request, handler):
     return await handler(request)
 
 
+def _bad(message: str) -> web.Response:
+    return web.json_response({"error": message}, status=400)
+
+
 async def handle_activity(request: web.Request) -> web.Response:
     try:
         data = await request.json()
     except Exception:
-        return web.json_response({"error": "invalid JSON body"}, status=400)
+        return _bad("invalid JSON body")
     if not isinstance(data, dict):
-        return web.json_response({"error": "body must be a JSON object"}, status=400)
+        return _bad("body must be a JSON object")
 
     device = str(data.get("device", "")).strip().lower()
     app_name = str(data.get("app", "")).strip()
+    title = data.get("title") or ""
     category = str(data.get("category", "")).strip().lower()
+    goal = data.get("goal")
+    mode = data.get("mode")
     minutes = data.get("minutes")
     event_id = data.get("event_id")
 
     if device not in VALID_DEVICES:
-        return web.json_response({"error": "device must be 'pc' or 'phone'"}, status=400)
-    if not app_name:
-        return web.json_response({"error": "app is required"}, status=400)
+        return _bad("device must be 'pc' or 'phone'")
     if category not in VALID_CATEGORIES:
-        return web.json_response({"error": "category must be 'distraction' or 'focus'"}, status=400)
+        return _bad("category must be 'focus', 'distraction' or 'commute'")
+    if not app_name and category != "commute":
+        return _bad("app is required")
+    if not isinstance(title, str) or len(title) > MAX_TITLE_LEN:
+        return _bad("title must be a string (max %d chars)" % MAX_TITLE_LEN)
+    if goal is not None and (not isinstance(goal, str) or len(goal) > MAX_GOAL_LEN):
+        return _bad("goal must be a string (max %d chars)" % MAX_GOAL_LEN)
+    if category == "commute":
+        mode = str(mode or "walking").strip().lower()
+        if mode not in VALID_MODES:
+            return _bad("mode must be 'walking' or 'bus'")
     if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= MAX_MINUTES:
-        return web.json_response(
-            {"error": "minutes must be an integer between 1 and %d" % MAX_MINUTES}, status=400
-        )
+        return _bad("minutes must be an integer between 1 and %d" % MAX_MINUTES)
     if event_id is not None and (
         not isinstance(event_id, str) or not event_id.strip() or len(event_id) > MAX_EVENT_ID_LEN
     ):
-        return web.json_response({"error": "event_id must be a non-empty string (max 64 chars)"}, status=400)
+        return _bad("event_id must be a non-empty string (max 64 chars)")
 
     try:
-        result = await log_telemetry_event(device, app_name, category, minutes, event_id=event_id)
+        result = await log_telemetry_event(
+            device, app_name or mode or "commute", category, minutes,
+            event_id=event_id, title=title, goal=goal, mode=mode,
+        )
     except Exception:
         log.exception("log_telemetry_event failed")
         # The event itself is stored first; a retry with the same event_id re-applies the token effects.
         return web.json_response({"error": "failed to apply event"}, status=502)
 
     balance = None
-    notify = result["crossed_distraction_block"] or result["reward"] > 0
-    if notify:
-        try:
+    bot = request.app[BOT_KEY]
+    try:
+        if result["bus_nudge"]:
+            await bot.send_message(_admin_id(), BUS_NUDGE_TEXT)
+        if result["crossed_distraction_block"] or result["reward"] > 0:
             balance = await get_token_balance()
-            bot = request.app[BOT_KEY]
-            if result["crossed_distraction_block"]:
-                await bot.send_message(
-                    _admin_id(),
-                    "⚠️ Chalg'ish davom etmoqda!\n"
-                    f"📱 {app_name} ({device})\n"
-                    f"➖ Bugun chalg'ish: -{result['distraction_total']} daq\n"
-                    f"💰 Token balansi: {balance} daq",
-                )
-            if result["reward"] > 0:
-                await bot.send_message(
-                    _admin_id(),
-                    f"🎯 Fokus mukofoti: +{result['reward']} daq token\n💰 Token balansi: {balance} daq",
-                )
-        except Exception:
-            # Stored and applied already; a failed notification must not fail the request.
-            log.exception("failed to send telemetry notification")
+        if result["crossed_distraction_block"]:
+            await bot.send_message(
+                _admin_id(),
+                "⚠️ Chalg'ish davom etmoqda!\n"
+                f"📱 {app_name} ({device})\n"
+                f"➖ Bugun chalg'ish: -{result['distraction_total']} daq\n"
+                f"💰 Token balansi: {balance} daq",
+            )
+        if result["reward"] > 0:
+            await bot.send_message(
+                _admin_id(),
+                f"🎯 Fokus mukofoti: +{result['reward']} daq token\n💰 Token balansi: {balance} daq",
+            )
+    except Exception:
+        # Stored and applied already; a failed notification must not fail the request.
+        log.exception("failed to send telemetry notification")
 
     return web.json_response(
         {
             "ok": True,
             "duplicate": result["duplicate"],
+            "category": result["category"],
+            "goal": result["goal"],
             "deducted": result["deducted"],
             "reward": result["reward"],
             "distraction_today": result["distraction_total"],
             "focus_today": result["focus_total"],
+            "commute_walking_today": result["commute_walking_total"],
+            "commute_bus_today": result["commute_bus_total"],
             "balance": balance,
         }
     )
@@ -126,11 +161,49 @@ async def handle_token_balance(request: web.Request) -> web.Response:
     return web.json_response(state)
 
 
+async def handle_dashboard(request: web.Request) -> web.Response:
+    try:
+        data = await get_dashboard_data()
+    except Exception:
+        log.exception("get_dashboard_data failed")
+        return web.json_response({"error": "failed to build dashboard"}, status=502)
+    return web.json_response(data, headers={"Cache-Control": "no-store"})
+
+
+async def handle_task_complete(request: web.Request) -> web.Response:
+    task_id = request.match_info["task_id"]
+    if not NOTION_ID_RE.match(task_id):
+        return _bad("invalid task id")
+    try:
+        await update_task_status(page_id=task_id, status="Done")
+    except Exception:
+        log.exception("completing task %s failed", task_id)
+        return web.json_response({"error": "failed to update task"}, status=502)
+    return await handle_dashboard(request)
+
+
+async def handle_webapp(request: web.Request) -> web.StreamResponse:
+    if not os.path.exists(WEBAPP_PATH):
+        return web.Response(status=404, text="webapp/index.html not found")
+    return web.FileResponse(
+        WEBAPP_PATH,
+        headers={
+            "Cache-Control": "no-store",
+            # The page URL carries ?secret=; never leak it to the CDN through the Referer header.
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 def create_webhook_app(bot: Bot) -> web.Application:
     app = web.Application(middlewares=[auth_middleware])
     app[BOT_KEY] = bot
     app.router.add_post("/api/activity", handle_activity)
     app.router.add_get("/api/token-balance", handle_token_balance)
+    app.router.add_get("/api/dashboard", handle_dashboard)
+    app.router.add_post("/api/tasks/{task_id}/complete", handle_task_complete)
+    app.router.add_get("/webapp", handle_webapp)
     return app
 
 

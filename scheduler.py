@@ -20,9 +20,11 @@ from notion_service import (
     add_token_or_penalty,
     create_daily_log,
     deactivate_negative_tokens,
+    evaluate_streak,
     get_strategist_context,
     get_today_tasks,
     get_token_balance,
+    token_day,
 )
 from planner import propose_plan, save_placed_tasks
 from strategist import (
@@ -168,15 +170,34 @@ async def daily_briefing(bot: Bot, ai_client: genai.Client) -> None:
     await _send(bot, "\n".join(parts))
 
 
+def _streak_lines(streak: dict | None) -> list[str]:
+    if streak is None:
+        return ["🔥 Strek: hisoblab bo'lmadi (loglarni tekshiring)"]
+    head = "🔥 Strek: %d kun (eng yaxshi: %d) · 🛡 %d" % (
+        streak["current_streak"], streak["best_streak"], streak["freeze_shields"]
+    )
+    if streak["qualified"]:
+        lines = [head, "✅ Bugun strek shartlari bajarildi."]
+        if streak["shield_earned"]:
+            lines.append("🛡 +1 muzlatish qalqoni qo'lga kiritildi!")
+    elif streak["used_freeze"]:
+        lines = [head, "🧊 Shartlar bajarilmadi — 1 ta qalqon sarflandi, strek saqlandi."]
+    else:
+        lines = [head, "💔 Shartlar bajarilmadi — strek 0 ga tushdi."]
+    if streak["reasons"]:
+        lines.append("Sabab: " + "; ".join(streak["reasons"]))
+    return lines
+
+
 async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
-    """22:15 — count Done vs unfinished, penalise unfinished, write the daily log, report."""
+    """22:15 — tasks, token penalty, streak + freeze shields, commute, Daily Log, evening report."""
     tasks = await get_today_tasks(include_future=False)
     now = datetime.now(TZ)
     date_str = now.strftime("%Y-%m-%d")
 
     done = [t for t in tasks if t["status"] == "Done"]
     unfinished = [t for t in tasks if t["status"] != "Done"]
-    focus_mins = int(sum(t["actual_mins"] for t in tasks))
+    task_mins = int(sum(t["actual_mins"] for t in tasks))
     penalty = UNFINISHED_PENALTY_MINS * len(unfinished)
 
     if penalty:
@@ -187,11 +208,24 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
         )
     balance = await get_token_balance()
 
+    streak = None
+    try:
+        streak = await evaluate_streak(token_day(now), tasks)
+    except Exception:
+        log.exception("streak evaluation failed")
+    metrics = streak["metrics"] if streak else {}
+    focus_mins = metrics.get("focus_mins", task_mins)
+    distract_mins = metrics.get("distract_mins", 0)
+    walking = metrics.get("commute_walking_mins", 0)
+    bus = metrics.get("commute_bus_mins", 0)
+
+    streak_word = "davom etmoqda" if streak and streak["current_streak"] else "yo'q"
     verdict = await _deep_text(
         ai_client,
         "Sen qattiqqo'l, lekin adolatli shaxsiy hayot strategisan. Kun yakuni: "
-        f"bajarildi {len(done)}, bajarilmadi {len(unfinished)}, fokus {focus_mins} daq, "
-        f"jazo -{penalty} daq, token balansi {balance} daq. "
+        f"bajarildi {len(done)}, bajarilmadi {len(unfinished)}, tasdiqlangan fokus {focus_mins} daq, "
+        f"chalg'ish {distract_mins} daq, yo'l {walking + bus} daq, jazo -{penalty} daq, "
+        f"token balansi {balance} daq, strek {streak_word}. "
         "O'zbek tilida 2 gapli aniq hukm va ertangi kun uchun bitta ko'rsatma yoz. Markdown ishlatma.",
     )
     if not verdict:
@@ -199,7 +233,14 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
 
     log_error = None
     try:
-        await create_daily_log(date_str, len(done), focus_mins, verdict)
+        await create_daily_log(
+            date_str, len(done), focus_mins, verdict,
+            distract_mins=distract_mins,
+            commute_mins=walking + bus,
+            tasks_planned=len(tasks),
+            streak_qualified=streak["qualified"] if streak else None,
+            current_streak=streak["current_streak"] if streak else None,
+        )
     except Exception as exc:
         log.exception("create_daily_log failed")
         log_error = exc
@@ -209,12 +250,15 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
 
     report = [
         f"🌙 Kunlik audit — {date_str}",
-        f"✅ Bajarildi: {len(done)}",
-        f"❌ Bajarilmadi: {len(unfinished)}",
-        f"⏱ Jami fokus: {focus_mins} daq",
+        f"✅ Vazifalar: {len(done)}/{len(tasks)} bajarildi",
+        f"⏱ Fokus (telemetriya): {focus_mins} daq · vazifalar bo'yicha: {task_mins} daq",
+        f"📵 Chalg'ish: {distract_mins} daq",
+        f"🚶 Yo'l: {walking + bus} daq (piyoda {walking}, avtobus {bus})",
         f"➖ Jazo: -{penalty} daq" if penalty else "➖ Jazo: yo'q",
         f"💰 Token balansi: {balance} daq",
+        "",
     ]
+    report.extend(_streak_lines(streak))
     if unfinished:
         report.append("\nBajarilmaganlar:")
         report.extend(f"• {t['name']}" for t in unfinished)

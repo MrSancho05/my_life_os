@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 from notion_client import AsyncClient
@@ -27,7 +27,7 @@ DB_TOKENS = os.getenv("DB_TOKENS_ID")
 log = logging.getLogger(__name__)
 
 TELEMETRY_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "telemetry.db")
-VALID_CATEGORIES = ("distraction", "focus")
+VALID_CATEGORIES = ("distraction", "focus", "commute")
 
 # The "token day" rolls over at 06:00 Tashkent (the same moment the daily debt reset runs),
 # so late-night activity is booked to the day that is about to be reset.
@@ -254,7 +254,48 @@ async def deactivate_negative_tokens() -> tuple[int, int]:
     return len(pages), int(cleared)
 
 
-# --------------------------------------------------------------------------- telemetry (SQLite)
+# --------------------------------------------------------------------------- activity telemetry (SQLite)
+
+GOALS = ("ML & Career", "Arab Tili", "Universitet", "Texnik Ingliz tili", "Tizim boshqaruvi")
+GOAL_KEYS = {
+    "ML & Career": "ml",
+    "Arab Tili": "arab",
+    "Universitet": "uni",
+    "Texnik Ingliz tili": "eng",
+    "Tizim boshqaruvi": "admin",
+}
+WEEKLY_TARGETS = {
+    "ML & Career": 480,
+    "Arab Tili": 540,
+    "Universitet": 180,
+    "Texnik Ingliz tili": 180,
+    "Tizim boshqaruvi": 70,
+}
+ADMIN_GOAL = "Tizim boshqaruvi"
+ADMIN_DAILY_CAP = 10
+UNAPPROVED = "Unapproved"
+COMMUTE_BUS = "Commute-Bus"
+COMMUTE_WALKING = "Commute-Walking"
+
+# Strict 1-Goal-1-App: only these apps / window titles ever count as focus, each for exactly one goal.
+GOAL_RULES = (
+    ("ML & Career", ("code.exe", "pycharm64.exe", "cursor.exe", "jupyter", "colab", "localhost:5600")),
+    ("Arab Tili", ("quizlet", "al quran")),
+    ("Universitet", ("pdp", "lms", "hemis")),
+    ("Texnik Ingliz tili", ("ibrat", "scikit-learn", "docs.python", "pytorch", "arxiv", "huggingface")),
+    ("Tizim boshqaruvi", ("notion",)),
+)
+# A keyword must not be glued to other letters/digits ("lms" must not match "films").
+_GOAL_PATTERNS = [
+    (goal, [re.compile(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(k)) for k in keywords])
+    for goal, keywords in GOAL_RULES
+]
+
+BUS_NUDGE_TEXT = "🚌 Avtobusdasiz — bugungi 15 ta yangi arabcha so'zni Quizlet'da takrorlab keting!"
+BUS_NUDGE_MINUTES = 10
+BUS_NUDGE_WINDOW = timedelta(minutes=30)
+BUS_NUDGE_COOLDOWN = timedelta(hours=2)
+
 
 def token_day(now: datetime | None = None) -> str:
     """Date string of the current token day (rolls over at 06:00 Asia/Tashkent)."""
@@ -262,13 +303,72 @@ def token_day(now: datetime | None = None) -> str:
     return (now - timedelta(hours=TOKEN_DAY_START_HOUR)).strftime("%Y-%m-%d")
 
 
-def _day_bounds_utc(day: str) -> tuple[str, str]:
-    start = datetime.strptime(day, "%Y-%m-%d").replace(hour=TOKEN_DAY_START_HOUR, tzinfo=TZ)
-    return _utc_stamp(start), _utc_stamp(start + timedelta(days=1))
-
-
 def _connect() -> sqlite3.Connection:
     return sqlite3.connect(TELEMETRY_DB_PATH)
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> list[str]:
+    return [row[1] for row in conn.execute("PRAGMA table_info(%s)" % table)]
+
+
+def _add_missing_columns(conn: sqlite3.Connection, table: str, wanted: dict[str, str]) -> None:
+    """Safe migration: add columns an older database lacks; existing data is untouched."""
+    present = set(_columns(conn, table))
+    for name, decl in wanted.items():
+        if name not in present:
+            conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, decl))
+
+
+_ACTIVITY_COLUMNS = {
+    "ts": "TEXT",
+    "date_str": "TEXT",
+    "device": "TEXT",
+    "app": "TEXT",
+    "window_title": "TEXT",
+    "category": "TEXT",
+    "goal_name": "TEXT",
+    "minutes": "INTEGER",
+    "event_id": "TEXT",  # anti-duplicate key sent by clients
+}
+_STREAK_COLUMNS = {
+    "current_streak": "INTEGER",
+    "best_streak": "INTEGER",
+    "freeze_shields": "INTEGER",
+    "qualified": "INTEGER",
+    "used_freeze": "INTEGER",
+    "ml_mins": "INTEGER",
+    "arab_mins": "INTEGER",
+    "uni_mins": "INTEGER",
+    "eng_mins": "INTEGER",
+    "admin_mins": "INTEGER",
+    "commute_walking_mins": "INTEGER",
+    "commute_bus_mins": "INTEGER",
+    "distract_mins": "INTEGER",
+}
+
+
+def _migrate_legacy_telemetry(conn: sqlite3.Connection) -> None:
+    """Copy rows of the old `telemetry` table into activity_logs once, so history is kept."""
+    if conn.execute("SELECT value FROM meta WHERE key = 'telemetry_migrated'").fetchone():
+        return
+    legacy = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'telemetry'"
+    ).fetchone()
+    if legacy:
+        cols = set(_columns(conn, "telemetry"))
+        event_expr = "event_id" if "event_id" in cols else "NULL"
+        rows = conn.execute(
+            "SELECT ts, device, app, category, minutes, %s FROM telemetry" % event_expr
+        ).fetchall()
+        for ts, device, app, category, minutes, event_id in rows:
+            moment = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            goal = UNAPPROVED if category == "distraction" else None
+            conn.execute(
+                "INSERT OR IGNORE INTO activity_logs (ts, date_str, device, app, window_title, category,"
+                " goal_name, minutes, event_id) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)",
+                (ts, token_day(moment), device, app, category, goal, minutes, event_id),
+            )
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('telemetry_migrated', '1')")
 
 
 def _ensure_db() -> None:
@@ -280,29 +380,50 @@ def _ensure_db() -> None:
             return
         with closing(_connect()) as conn:
             with conn:
+                conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
                 conn.execute(
                     """
-                    CREATE TABLE IF NOT EXISTS telemetry (
+                    CREATE TABLE IF NOT EXISTS activity_logs (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        ts TEXT NOT NULL,
-                        device TEXT NOT NULL,
-                        app TEXT NOT NULL,
-                        category TEXT NOT NULL,
-                        minutes INTEGER NOT NULL,
-                        event_id TEXT
+                        ts TEXT,
+                        date_str TEXT,
+                        device TEXT,
+                        app TEXT,
+                        window_title TEXT,
+                        category TEXT,
+                        goal_name TEXT,
+                        minutes INTEGER
                     )
                     """
                 )
-                columns = [row[1] for row in conn.execute("PRAGMA table_info(telemetry)")]
-                if "event_id" not in columns:  # database created by an older version
-                    conn.execute("ALTER TABLE telemetry ADD COLUMN event_id TEXT")
+                _add_missing_columns(conn, "activity_logs", _ACTIVITY_COLUMNS)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_date ON activity_logs (date_str, category)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_activity_ts ON activity_logs (ts, category)")
+                # A client retry carrying the same event_id is stored once (NULLs stay allowed).
                 conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_telemetry_cat_ts ON telemetry (category, ts)"
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_activity_event_id ON activity_logs (event_id)"
                 )
-                # Anti-duplicate: a client retry carrying the same event_id is ignored (NULLs stay allowed).
                 conn.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_telemetry_event_id ON telemetry (event_id)"
+                    """
+                    CREATE TABLE IF NOT EXISTS streak_state (
+                        date_str TEXT PRIMARY KEY,
+                        current_streak INTEGER,
+                        best_streak INTEGER,
+                        freeze_shields INTEGER,
+                        qualified INTEGER,
+                        used_freeze INTEGER,
+                        ml_mins INTEGER,
+                        arab_mins INTEGER,
+                        uni_mins INTEGER,
+                        eng_mins INTEGER,
+                        admin_mins INTEGER,
+                        commute_walking_mins INTEGER,
+                        commute_bus_mins INTEGER,
+                        distract_mins INTEGER
+                    )
+                    """
                 )
+                _add_missing_columns(conn, "streak_state", _STREAK_COLUMNS)
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS daily_state (
@@ -313,6 +434,7 @@ def _ensure_db() -> None:
                     )
                     """
                 )
+                _migrate_legacy_telemetry(conn)
         _db_ready = True
 
 
@@ -321,18 +443,66 @@ def _utc_stamp(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _insert_telemetry(
-    device: str, app: str, category: str, minutes: int, event_id: str | None, ts: str
-) -> bool:
-    """Insert one event. Returns False when event_id was already recorded (duplicate)."""
+def _goal_minutes(day: str, goal: str) -> int:
+    _ensure_db()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(minutes), 0) FROM activity_logs"
+            " WHERE date_str = ? AND category = 'focus' AND goal_name = ?",
+            (day, goal),
+        ).fetchone()
+    return int(row[0])
+
+
+def match_goals(app: str, title: str) -> list[str]:
+    """Approved goals whose app/title rules match, in Top-5 order."""
+    app_l, title_l = (app or "").lower(), (title or "").lower()
+    return [
+        goal for goal, patterns in _GOAL_PATTERNS
+        if any(p.search(app_l) or p.search(title_l) for p in patterns)
+    ]
+
+
+def classify_activity(
+    device: str,
+    app: str,
+    title: str,
+    category: str,
+    goal: str | None,
+    mode: str | None,
+    admin_mins_today: int | None = None,
+) -> tuple[str, str]:
+    """Strict 1-Goal-1-App classification -> (category, goal_name).
+
+    commute keeps its own category. Everything else is decided by the app / window title alone:
+    an approved match is focus for exactly one goal, anything else is ("distraction", "Unapproved").
+    The client's `goal` only breaks a tie between several matching goals. Tizim boshqaruvi (Notion)
+    is capped at 10 minutes a day; beyond the cap it is a distraction.
+    """
+    category = (category or "").strip().lower()
+    if category == "commute":
+        return ("commute", COMMUTE_BUS if (mode or "").strip().lower() == "bus" else COMMUTE_WALKING)
+    matched = match_goals(app, title)
+    if not matched:
+        return ("distraction", UNAPPROVED)
+    chosen = goal if goal in matched else matched[0]
+    if chosen == ADMIN_GOAL:
+        used = admin_mins_today if admin_mins_today is not None else _goal_minutes(token_day(), ADMIN_GOAL)
+        if used >= ADMIN_DAILY_CAP:
+            return ("distraction", UNAPPROVED)
+    return ("focus", chosen)
+
+
+def _insert_activity(rows: list[tuple]) -> bool:
+    """Insert one event's rows atomically. Returns False when its event_id was already stored."""
     _ensure_db()
     with closing(_connect()) as conn:
         try:
             with conn:
-                conn.execute(
-                    "INSERT INTO telemetry (ts, device, app, category, minutes, event_id)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (ts, device, app, category, minutes, event_id),
+                conn.executemany(
+                    "INSERT INTO activity_logs (ts, date_str, device, app, window_title, category,"
+                    " goal_name, minutes, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    rows,
                 )
         except sqlite3.IntegrityError:
             return False
@@ -340,20 +510,54 @@ def _insert_telemetry(
 
 
 def _day_totals(day: str) -> tuple[int, int]:
-    """(distraction minutes, focus minutes) recorded during the token day."""
+    """(distraction minutes, focus minutes) of the token day. Commute never counts here."""
     _ensure_db()
-    start, end = _day_bounds_utc(day)
     totals = {"distraction": 0, "focus": 0}
     with closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT category, COALESCE(SUM(minutes), 0) FROM telemetry"
-            " WHERE ts >= ? AND ts < ? GROUP BY category",
-            (start, end),
+            "SELECT category, COALESCE(SUM(minutes), 0) FROM activity_logs"
+            " WHERE date_str = ? GROUP BY category",
+            (day,),
         )
         for category, total in rows:
             if category in totals:
                 totals[category] = int(total)
     return totals["distraction"], totals["focus"]
+
+
+def _commute_totals(day: str) -> dict[str, int]:
+    _ensure_db()
+    with closing(_connect()) as conn:
+        rows = dict(
+            conn.execute(
+                "SELECT goal_name, COALESCE(SUM(minutes), 0) FROM activity_logs"
+                " WHERE date_str = ? AND category = 'commute' GROUP BY goal_name",
+                (day,),
+            ).fetchall()
+        )
+    return {"walking": int(rows.get(COMMUTE_WALKING, 0)), "bus": int(rows.get(COMMUTE_BUS, 0))}
+
+
+def _bus_nudge_due(now: datetime) -> bool:
+    """True (and remembered) when >= 10 bus minutes were logged in the last 30 min and no nudge in 2 h."""
+    _ensure_db()
+    since = _utc_stamp(now - BUS_NUDGE_WINDOW)
+    with closing(_connect()) as conn:
+        recent = conn.execute(
+            "SELECT COALESCE(SUM(minutes), 0) FROM activity_logs"
+            " WHERE category = 'commute' AND goal_name = ? AND ts >= ?",
+            (COMMUTE_BUS, since),
+        ).fetchone()[0]
+        if recent < BUS_NUDGE_MINUTES:
+            return False
+        row = conn.execute("SELECT value FROM meta WHERE key = 'bus_nudge_at'").fetchone()
+        if row and now - datetime.fromisoformat(row[0]) < BUS_NUDGE_COOLDOWN:
+            return False
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('bus_nudge_at', ?)", (now.isoformat(),)
+            )
+    return True
 
 
 def _get_state(day: str) -> dict[str, Any]:
@@ -384,7 +588,7 @@ def _set_state(day: str, **fields: Any) -> None:
 
 def _sum_focus(since: str, device: str | None) -> int:
     _ensure_db()
-    query = "SELECT COALESCE(SUM(minutes), 0) FROM telemetry WHERE category = 'focus' AND ts >= ?"
+    query = "SELECT COALESCE(SUM(minutes), 0) FROM activity_logs WHERE category = 'focus' AND ts >= ?"
     params: list[Any] = [since]
     if device:
         query += " AND device = ?"
@@ -454,39 +658,71 @@ async def _sync_effects(day: str) -> dict[str, int]:
 
 
 async def log_telemetry_event(
-    device: str, app: str, category: str, minutes: int, event_id: str | None = None
+    device: str,
+    app: str,
+    category: str,
+    minutes: int,
+    event_id: str | None = None,
+    title: str = "",
+    goal: str | None = None,
+    mode: str | None = None,
 ) -> dict[str, Any]:
-    """Record a telemetry chunk and apply its token effects.
+    """Classify (1-Goal-1-App), store in activity_logs and apply token effects.
 
-    distraction: minutes are deducted immediately through one consolidated Notion row per token day.
-    focus: every full 15 minutes of focus earns +5 reward minutes.
+    focus: every full 15 focus minutes of the day earns +5 reward minutes.
+    distraction: deducted at once via one consolidated "Auto-Distraction (PC/Phone)" row per day.
+    commute: never touches tokens; bus time can trigger a Quizlet nudge (at most once per 2 hours).
     A repeated event_id is stored once and never counted twice.
     """
     device = str(device).strip().lower()
     app = str(app).strip()
+    title = str(title or "").strip()
     category = str(category).strip().lower()
     minutes = int(minutes)
     if category not in VALID_CATEGORIES or minutes < 1:
-        raise ValueError("category must be distraction|focus and minutes >= 1")
+        raise ValueError("category must be focus|distraction|commute and minutes >= 1")
 
     now = datetime.now(TZ)
     day = token_day(now)
     async with _telemetry_lock():
         before_distraction, _ = await asyncio.to_thread(_day_totals, day)
-        inserted = await asyncio.to_thread(
-            _insert_telemetry, device, app, category, minutes, event_id, _utc_stamp(now)
+        admin_today = await asyncio.to_thread(_goal_minutes, day, ADMIN_GOAL)
+        final_category, goal_name = classify_activity(
+            device, app, title, category, goal, mode, admin_mins_today=admin_today
         )
-        effects = await _sync_effects(day)
 
-    new_distraction = inserted and category == "distraction"
+        parts = [(final_category, goal_name, minutes)]
+        if final_category == "focus" and goal_name == ADMIN_GOAL:
+            allowed = max(0, ADMIN_DAILY_CAP - admin_today)
+            if minutes > allowed:  # split at the daily cap: the rest of the chunk is a distraction
+                parts = [("focus", ADMIN_GOAL, allowed), ("distraction", UNAPPROVED, minutes - allowed)]
+        stamp = _utc_stamp(now)
+        rows = [
+            (stamp, day, device, app, title[:300], cat, name, mins,
+             None if event_id is None else (event_id if i == 0 else "%s#%d" % (event_id, i)))
+            for i, (cat, name, mins) in enumerate(p for p in parts if p[2] > 0)
+        ]
+        inserted = await asyncio.to_thread(_insert_activity, rows)
+        bus_nudge = False
+        if inserted and final_category == "commute" and goal_name == COMMUTE_BUS:
+            bus_nudge = await asyncio.to_thread(_bus_nudge_due, now)
+        effects = await _sync_effects(day)
+        commute = await asyncio.to_thread(_commute_totals, day)
+
+    deducted = sum(r[7] for r in rows if r[5] == "distraction") if inserted else 0
     return {
         "duplicate": not inserted,
         "day": day,
-        "deducted": minutes if new_distraction else 0,
+        "category": final_category,
+        "goal": goal_name,
+        "deducted": deducted,
         "reward": effects["reward"],
         "distraction_total": effects["distraction_total"],
         "focus_total": effects["focus_total"],
-        "crossed_distraction_block": new_distraction
+        "commute_walking_total": commute["walking"],
+        "commute_bus_total": commute["bus"],
+        "bus_nudge": bus_nudge,
+        "crossed_distraction_block": deducted > 0
         and before_distraction // DISTRACTION_NOTIFY_BLOCK
         < effects["distraction_total"] // DISTRACTION_NOTIFY_BLOCK,
     }
@@ -498,15 +734,309 @@ async def get_recent_focus_minutes(hours: int = 2, device: str | None = None) ->
     return await asyncio.to_thread(_sum_focus, since, device)
 
 
+# --------------------------------------------------------------------------- streak + freeze shields
+
+MAX_FREEZE_SHIELDS = 2
+SHIELD_EVERY = 7
+MAX_DISTRACT_FOR_STREAK = 30
+
+
+def streak_requirement(day: date) -> tuple[int, int]:
+    """(minimum focus minutes, minimum ML & Career minutes) for the weekday."""
+    weekday = day.weekday()  # Mon = 0
+    if weekday in (0, 3, 5):  # Mon, Thu, Sat
+        return 60, 0
+    if weekday in (1, 2, 6):  # Tue, Wed, Sun
+        return 120, 90
+    return 45, 0  # Fri
+
+
+def next_streak(prev: dict[str, int], qualified: bool) -> dict[str, int]:
+    """Pure streak transition from the previous evaluated day."""
+    current = int(prev.get("current_streak") or 0)
+    best = int(prev.get("best_streak") or 0)
+    shields = int(prev.get("freeze_shields") or 0)
+    used_freeze = 0
+    shield_earned = 0
+    if qualified:
+        current += 1
+        best = max(best, current)
+        if current % SHIELD_EVERY == 0 and shields < MAX_FREEZE_SHIELDS:
+            shields += 1
+            shield_earned = 1
+    elif shields > 0:
+        shields -= 1
+        used_freeze = 1  # the shield absorbs the miss; the streak survives
+    else:
+        current = 0
+    return {
+        "current_streak": current,
+        "best_streak": best,
+        "freeze_shields": shields,
+        "used_freeze": used_freeze,
+        "shield_earned": shield_earned,
+    }
+
+
+def day_metrics(day: str) -> dict[str, int]:
+    """Per-goal focus, distraction and commute minutes of one token day."""
+    _ensure_db()
+    metrics = {key + "_mins": 0 for key in GOAL_KEYS.values()}
+    metrics.update(focus_mins=0, distract_mins=0, commute_walking_mins=0, commute_bus_mins=0)
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT category, goal_name, COALESCE(SUM(minutes), 0) FROM activity_logs"
+            " WHERE date_str = ? GROUP BY category, goal_name",
+            (day,),
+        ).fetchall()
+    for category, goal, total in rows:
+        total = int(total)
+        if category == "focus":
+            metrics["focus_mins"] += total
+            if goal in GOAL_KEYS:
+                metrics[GOAL_KEYS[goal] + "_mins"] += total
+        elif category == "distraction":
+            metrics["distract_mins"] += total
+        elif category == "commute":
+            key = "commute_bus_mins" if goal == COMMUTE_BUS else "commute_walking_mins"
+            metrics[key] += total
+    return metrics
+
+
+def _latest_streak(conn: sqlite3.Connection, before: str | None = None, upto: str | None = None) -> dict[str, int]:
+    query = "SELECT current_streak, best_streak, freeze_shields FROM streak_state"
+    params: list[Any] = []
+    if before is not None:
+        query += " WHERE date_str < ?"
+        params.append(before)
+    elif upto is not None:
+        query += " WHERE date_str <= ?"
+        params.append(upto)
+    row = conn.execute(query + " ORDER BY date_str DESC LIMIT 1", params).fetchone()
+    if row is None:
+        return {"current_streak": 0, "best_streak": 0, "freeze_shields": 0}
+    return {"current_streak": row[0] or 0, "best_streak": row[1] or 0, "freeze_shields": row[2] or 0}
+
+
+def _evaluate_streak_sync(day: str, priority_total: int, priority_done: int) -> dict[str, Any]:
+    metrics = day_metrics(day)
+    min_focus, min_ml = streak_requirement(datetime.strptime(day, "%Y-%m-%d").date())
+    reasons = []
+    if metrics["focus_mins"] < min_focus:
+        reasons.append("fokus %d/%d daq" % (metrics["focus_mins"], min_focus))
+    if min_ml and metrics["ml_mins"] < min_ml:
+        reasons.append("ML & Career %d/%d daq" % (metrics["ml_mins"], min_ml))
+    if priority_done < priority_total:
+        reasons.append("[!] vazifalar %d/%d" % (priority_done, priority_total))
+    if metrics["distract_mins"] > MAX_DISTRACT_FOR_STREAK:
+        reasons.append("chalg'ish %d > %d daq" % (metrics["distract_mins"], MAX_DISTRACT_FOR_STREAK))
+    qualified = not reasons
+
+    with closing(_connect()) as conn:
+        prev = _latest_streak(conn, before=day)  # re-running a day never compounds
+        state = next_streak(prev, qualified)
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO streak_state (date_str, current_streak, best_streak, freeze_shields,"
+                " qualified, used_freeze, ml_mins, arab_mins, uni_mins, eng_mins, admin_mins,"
+                " commute_walking_mins, commute_bus_mins, distract_mins)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    day, state["current_streak"], state["best_streak"], state["freeze_shields"],
+                    int(qualified), state["used_freeze"], metrics["ml_mins"], metrics["arab_mins"],
+                    metrics["uni_mins"], metrics["eng_mins"], metrics["admin_mins"],
+                    metrics["commute_walking_mins"], metrics["commute_bus_mins"], metrics["distract_mins"],
+                ),
+            )
+    return dict(state, qualified=qualified, reasons=reasons, metrics=metrics,
+                requirement={"focus": min_focus, "ml": min_ml})
+
+
+async def evaluate_streak(day: str, tasks: list[dict]) -> dict[str, Any]:
+    """Evaluate the day's streak (22:15 audit) from telemetry and today's [!] priority tasks."""
+    priority = [t for t in tasks if is_priority_task(t)]
+    done = sum(1 for t in priority if t.get("status") == "Done")
+    return await asyncio.to_thread(_evaluate_streak_sync, day, len(priority), done)
+
+
+# --------------------------------------------------------------------------- Mini App dashboard
+
+def _heat_status(row: tuple | None, day: date, focus: int, distract: int) -> str:
+    if row is None:
+        return "empty"
+    qualified, used_freeze = row
+    if used_freeze:
+        return "freeze"
+    if not qualified:
+        return "missed"
+    min_focus, _ = streak_requirement(day)
+    return "perfect" if focus >= 1.5 * min_focus and distract <= 10 else "ok"
+
+
+def _dashboard_stats(today: str) -> dict[str, Any]:
+    _ensure_db()
+    end = datetime.strptime(today, "%Y-%m-%d").date()
+    days90 = [end - timedelta(days=i) for i in range(89, -1, -1)]
+    start = days90[0].isoformat()
+
+    empty = {"ml": 0, "arab": 0, "uni": 0, "eng": 0, "admin": 0, "focus": 0, "distract": 0, "walking": 0, "bus": 0}
+    per_day: dict[str, dict[str, int]] = {}
+    apps: dict[str, dict[str, int]] = {}
+    week_start = (end - timedelta(days=6)).isoformat()
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT date_str, category, goal_name, app, COALESCE(SUM(minutes), 0) FROM activity_logs"
+            " WHERE date_str >= ? AND date_str <= ? GROUP BY date_str, category, goal_name, app",
+            (start, today),
+        ).fetchall()
+        streak_rows = {
+            r[0]: (r[1], r[2])
+            for r in conn.execute(
+                "SELECT date_str, qualified, used_freeze FROM streak_state WHERE date_str >= ? AND date_str <= ?",
+                (start, today),
+            )
+        }
+        latest = _latest_streak(conn, upto=today)
+
+    for date_str, category, goal, app, total in rows:
+        total = int(total)
+        bucket = per_day.setdefault(date_str, dict(empty))
+        if category == "focus":
+            bucket["focus"] += total
+            if goal in GOAL_KEYS:
+                bucket[GOAL_KEYS[goal]] += total
+        elif category == "distraction":
+            bucket["distract"] += total
+        elif category == "commute":
+            bucket["bus" if goal == COMMUTE_BUS else "walking"] += total
+        if category != "commute" and date_str >= week_start:
+            entry = apps.setdefault(app or "?", {"minutes": 0, "focus_mins": 0, "distract_mins": 0})
+            entry["minutes"] += total
+            entry["focus_mins" if category == "focus" else "distract_mins"] += total
+
+    today_bucket = per_day.get(today, dict(empty))
+    week_days = [d.isoformat() for d in days90[-7:]]
+    weekly = []
+    for goal in GOALS:
+        key = GOAL_KEYS[goal]
+        actual = sum(per_day.get(d, empty)[key] for d in week_days)
+        target = WEEKLY_TARGETS[goal]
+        weekly.append({"goal": goal, "key": key, "actual": actual, "target": target,
+                       "pct": round(100.0 * actual / target, 1) if target else 0.0})
+
+    history = []
+    for d in days90[-30:]:
+        b = per_day.get(d.isoformat(), empty)
+        history.append({"date": d.isoformat(), "ml": b["ml"], "arab": b["arab"], "uni": b["uni"],
+                        "eng": b["eng"], "admin": b["admin"], "commute": b["walking"] + b["bus"],
+                        "distract": b["distract"]})
+
+    heatmap = []
+    for d in days90:
+        iso = d.isoformat()
+        b = per_day.get(iso, empty)
+        heatmap.append({"date": iso, "status": _heat_status(streak_rows.get(iso), d, b["focus"], b["distract"]),
+                        "focus_mins": b["focus"]})
+
+    top_apps = sorted(
+        ({"app": name, **vals} for name, vals in apps.items()), key=lambda a: a["minutes"], reverse=True
+    )[:8]
+    return {
+        "today": {
+            "date": today,
+            "focus_mins": today_bucket["focus"],
+            "distract_mins": today_bucket["distract"],
+            "commute_walking_mins": today_bucket["walking"],
+            "commute_bus_mins": today_bucket["bus"],
+            "goal_mins": {goal: today_bucket[GOAL_KEYS[goal]] for goal in GOALS},
+            "requirement": dict(zip(("focus", "ml"), streak_requirement(end))),
+        },
+        "weekly_goals": weekly,
+        "top_apps": top_apps,
+        "history_30d": history,
+        "streak": {
+            "current_streak": latest["current_streak"],
+            "best_streak": latest["best_streak"],
+            "freeze_shields": latest["freeze_shields"],
+            "max_freeze_shields": MAX_FREEZE_SHIELDS,
+            "heatmap_90d": heatmap,
+        },
+    }
+
+
+async def get_dashboard_data() -> dict[str, Any]:
+    """Everything the Mini App shows. SQLite stats always; Notion parts degrade to errors."""
+    day = token_day()
+    stats = await asyncio.to_thread(_dashboard_stats, day)
+    errors: list[str] = []
+    try:
+        lock = await get_lock_state()
+    except Exception as exc:
+        log.exception("dashboard: lock state failed")
+        errors.append("balance: %s" % exc)
+        lock = {"balance": None, "locked": None, "lock_reason": "unknown"}
+    try:
+        tasks = await get_today_tasks(include_future=False)
+    except Exception as exc:
+        log.exception("dashboard: tasks failed")
+        errors.append("tasks: %s" % exc)
+        tasks = []
+    stats["today"]["tasks"] = [
+        {"id": t["id"], "name": t["name"], "status": t["status"], "mins": t["mins"],
+         "is_priority": is_priority_task(t)}
+        for t in tasks
+    ]
+    return {
+        "balance": lock.get("balance"),
+        "locked": lock.get("locked"),
+        "lock_reason": lock.get("lock_reason"),
+        "pending_task": lock.get("pending_task"),
+        **stats,
+        "generated_at": datetime.now(TZ).strftime("%Y-%m-%d %H:%M"),
+        "errors": errors,
+    }
+
+
 # --------------------------------------------------------------------------- daily logs
 
-def _find_prop(schema: dict[str, Any], types: tuple[str, ...], keywords: tuple[str, ...], used: set) -> str | None:
+def _find_prop(
+    schema: dict[str, Any],
+    types: tuple[str, ...],
+    keywords: tuple[str, ...],
+    used: set,
+    exclude: tuple[str, ...] = (),
+) -> str | None:
     for name, meta in schema.items():
         if name in used or meta.get("type") not in types:
             continue
         lowered = name.lower()
+        if any(x in lowered for x in exclude):
+            continue
         if any(k in lowered for k in keywords):
             return name
+    return None
+
+
+def _exact_prop(schema: dict[str, Any], names: tuple[str, ...], used: set) -> str | None:
+    lowered = {n.lower(): n for n in schema if n not in used}
+    for name in names:
+        if name.lower() in lowered:
+            return lowered[name.lower()]
+    return None
+
+
+def _prop_payload(kind: str | None, value: Any) -> dict[str, Any] | None:
+    """Notion property value for the column's real type; None for read-only/unknown types."""
+    if kind == "number":
+        return {"number": int(value) if isinstance(value, bool) else value}
+    if kind == "checkbox":
+        return {"checkbox": bool(value)}
+    if kind == "select":
+        name = ("Ha" if value else "Yo'q") if isinstance(value, bool) else str(value)
+        return {"select": {"name": name}}
+    if kind == "rich_text":
+        text = ("Ha" if value else "Yo'q") if isinstance(value, bool) else str(value)
+        return {"rich_text": [{"text": {"content": text[:2000]}}]}
     return None
 
 
@@ -518,33 +1048,69 @@ async def _get_logs_schema() -> dict[str, Any]:
     return _logs_schema_cache
 
 
-async def create_daily_log(date_str: str, completed: int, focus_mins: int, verdict: str):
-    """Create a Daily Logs & Streak page, filling only properties that exist in the real schema."""
+async def create_daily_log(
+    date_str: str,
+    completed: int,
+    focus_mins: int,
+    verdict: str,
+    distract_mins: int | None = None,
+    commute_mins: int | None = None,
+    tasks_planned: int | None = None,
+    streak_qualified: bool | None = None,
+    current_streak: int | None = None,
+):
+    """Create a Daily Logs & Streak page, filling only properties that exist in the real schema.
+
+    Known column names are matched exactly first (Focus Mins, Distraction Mins, Commute Mins,
+    Tasks Planned, Tasks Done, Streak Qualified, Streak); absent columns are simply skipped.
+    """
     schema = await _get_logs_schema()
     used: set = set()
     properties: dict[str, Any] = {}
 
     title_prop = next((n for n, m in schema.items() if m.get("type") == "title"), None)
-    if title_prop:
-        used.add(title_prop)
-        properties[title_prop] = {
-            "title": [{"text": {"content": f"{date_str} — {completed} bajarildi, {focus_mins} daq"}}]
-        }
+    if not title_prop:
+        raise RuntimeError("Daily Logs database has no title property")
+    used.add(title_prop)
+    properties[title_prop] = {
+        "title": [{"text": {"content": f"{date_str} — {completed} bajarildi, {focus_mins} daq"}}]
+    }
+
+    exact_fields = (
+        (("Focus Mins", "Focus Minutes"), focus_mins),
+        (("Distraction Mins", "Distract Mins", "Distraction Minutes"), distract_mins),
+        (("Commute Mins", "Commute Minutes"), commute_mins),
+        (("Tasks Planned", "Planned Tasks"), tasks_planned),
+        (("Tasks Done", "Done Tasks"), completed),
+        (("Streak Qualified",), streak_qualified),
+        (("Streak", "Current Streak"), current_streak),
+    )
+    for names, value in exact_fields:
+        if value is None:
+            continue
+        prop = _exact_prop(schema, names, used)
+        payload = _prop_payload(schema[prop].get("type"), value) if prop else None
+        if payload is not None:
+            used.add(prop)
+            properties[prop] = payload
 
     date_prop = _find_prop(schema, ("date",), ("date", "sana", "day", "kun"), used)
     if date_prop:
         used.add(date_prop)
         properties[date_prop] = {"date": {"start": date_str}}
 
-    completed_prop = _find_prop(schema, ("number",), ("complet", "done", "bajar", "finished"), used)
-    if completed_prop:
-        used.add(completed_prop)
-        properties[completed_prop] = {"number": completed}
-
-    focus_prop = _find_prop(schema, ("number",), ("focus", "fokus", "actual", "min", "daq"), used)
-    if focus_prop:
-        used.add(focus_prop)
-        properties[focus_prop] = {"number": focus_mins}
+    # Fuzzy fallbacks for older schemas, never touching distraction/commute/plan/streak columns.
+    skip = ("distract", "commute", "plan", "streak")
+    if not any(n in used for n in schema if n.lower() in ("tasks done", "done tasks")):
+        completed_prop = _find_prop(schema, ("number",), ("complet", "done", "bajar", "finished"), used, skip)
+        if completed_prop:
+            used.add(completed_prop)
+            properties[completed_prop] = {"number": completed}
+    if not any(n in used for n in schema if n.lower() in ("focus mins", "focus minutes")):
+        focus_prop = _find_prop(schema, ("number",), ("focus", "fokus", "actual", "min", "daq"), used, skip)
+        if focus_prop:
+            used.add(focus_prop)
+            properties[focus_prop] = {"number": focus_mins}
 
     verdict_prop = _find_prop(
         schema, ("rich_text",), ("verdict", "hukm", "summary", "note", "comment", "izoh"), used
@@ -552,9 +1118,6 @@ async def create_daily_log(date_str: str, completed: int, focus_mins: int, verdi
     if verdict_prop:
         used.add(verdict_prop)
         properties[verdict_prop] = {"rich_text": [{"text": {"content": verdict[:2000]}}]}
-
-    if not title_prop:
-        raise RuntimeError("Daily Logs database has no title property")
 
     return await notion.pages.create(parent={"database_id": DB_LOGS}, properties=properties)
 
