@@ -10,7 +10,14 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MenuButtonWebApp,
+    Message,
+    WebAppInfo,
+)
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -20,6 +27,7 @@ from ai_service import generate_ai_response, parse_json
 from notion_service import (
     add_task_to_notion,
     add_token_or_penalty,
+    credit_routine_checklist,
     get_recent_focus_minutes,
     get_strategist_context,
     get_today_tasks,
@@ -252,35 +260,77 @@ async def _answer(result: dict, tasks: list | None, proof: bool = False) -> str:
     return _with_warnings(result.get("coach_reply", "Bajarildi!"), warnings)
 
 
+DASHBOARD_BUTTON_TEXT = "🚀 LIFE OS COMMAND CENTER"
+MENU_BUTTON_TEXT = "📊 LifeOS"
+
+
+def dashboard_url() -> str | None:
+    """{PUBLIC_URL}/webapp?secret=..., or None when WEBHOOK_SECRET is not configured."""
+    secret = os.getenv("WEBHOOK_SECRET", "")
+    if not secret:
+        return None
+    return "%s/webapp?secret=%s" % (PUBLIC_URL.rstrip("/"), quote(secret, safe=""))
+
+
+def build_dashboard_keyboard() -> InlineKeyboardMarkup | None:
+    """Mini App button. Telegram only accepts web_app buttons over https; over http a plain URL
+    button is used instead (it opens in the browser) so Telegram never answers BUTTON_URL_INVALID."""
+    url = dashboard_url()
+    if url is None:
+        return None
+    if PUBLIC_URL.lower().startswith("https://"):
+        button = InlineKeyboardButton(text=DASHBOARD_BUTTON_TEXT, web_app=WebAppInfo(url=url))
+    else:
+        button = InlineKeyboardButton(text=DASHBOARD_BUTTON_TEXT, url=url)
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+
+async def setup_menu_button() -> None:
+    """Persistent bottom-left Menu button that opens the Mini App inside Telegram (https only).
+
+    Set for the admin's chat only: the URL carries the webhook secret, so other users must never see it.
+    """
+    url = dashboard_url()
+    if url is None or not PUBLIC_URL.lower().startswith("https://"):
+        logging.getLogger(__name__).info("Menu button skipped (needs https PUBLIC_URL and WEBHOOK_SECRET)")
+        return
+    try:
+        await bot.set_chat_menu_button(
+            chat_id=ADMIN_ID, menu_button=MenuButtonWebApp(text=MENU_BUTTON_TEXT, web_app=WebAppInfo(url=url))
+        )
+    except Exception:
+        logging.getLogger(__name__).exception("set_chat_menu_button failed")
+
+
 @dp.message(Command("start", "status"))
 async def cmd_status(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
+    keyboard = build_dashboard_keyboard()
     tasks = await get_today_tasks()
     if not tasks:
-        await message.answer("🔗 Notion ulanishi faol! Bugun uchun hali vazifa yo'q. Ovozli yoki matnli xabar yuboring.")
+        await message.answer(
+            "🔗 Notion ulanishi faol! Bugun uchun hali vazifa yo'q. Ovozli yoki matnli xabar yuboring.",
+            reply_markup=keyboard,
+        )
         return
     lines = ["📋 **Bugungi Notion vazifalari:**\n"]
     for t in tasks:
         icon = "✅" if t["status"] == "Done" else "⏳"
         lines.append(f"{icon} {t['name']} ({t['mins']} daq)")
-    await message.answer("\n".join(lines), parse_mode="Markdown")
+    await message.answer("\n".join(lines), parse_mode="Markdown", reply_markup=keyboard)
 
 
 @dp.message(Command("app"))
 async def cmd_app(message: Message):
-    """One tap to the analytics Mini App (served by the webhook server at /webapp)."""
+    """One tap to the Command Center Mini App (served by the webhook server at /webapp)."""
     if message.from_user.id != ADMIN_ID:
         return
-    secret = os.getenv("WEBHOOK_SECRET", "")
-    if not secret:
+    keyboard = build_dashboard_keyboard()
+    if keyboard is None:
         await message.answer("⚠️ .env faylida WEBHOOK_SECRET sozlanmagan.")
         return
-    url = "%s/webapp?secret=%s" % (PUBLIC_URL.rstrip("/"), quote(secret, safe=""))
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="📊 Life OS Dashboard", url=url)]]
-    )
-    await message.answer("📊 Analitika paneli — bir bosishda oching:", reply_markup=keyboard)
+    await message.answer("⚔️ Life OS Command Center — bir bosishda oching:", reply_markup=keyboard)
 
 
 @dp.message(Command("schedule"))
@@ -373,7 +423,16 @@ async def on_routine_toggle(cb: CallbackQuery):
         await message.edit_text(text.replace(finished, ""), reply_markup=markup)
     else:
         await message.edit_reply_markup(reply_markup=markup)
-    await cb.answer()
+    note = None
+    if all_done:
+        # Morning routine / post-Shom Qur'an -> +15 min Ibodat va Intizom (once per routine per day).
+        try:
+            credit = await credit_routine_checklist(cb.data.split(":")[1])
+            if credit is not None and not credit["duplicate"]:
+                note = "🕌 Ibodat va Intizom: +15 daq"
+        except Exception:
+            logging.getLogger(__name__).exception("routine credit failed")
+    await cb.answer(note)
 
 
 @dp.message(F.voice)
@@ -432,6 +491,7 @@ async def main():
     logging.basicConfig(level=logging.INFO)
     scheduler = create_scheduler(bot, ai_client)
     runner = await start_webhook_server(bot)
+    await setup_menu_button()
     scheduler.start()
     try:
         await dp.start_polling(bot)

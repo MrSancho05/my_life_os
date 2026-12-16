@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import os
@@ -30,7 +31,7 @@ MAX_TITLE_LEN = 300
 MAX_GOAL_LEN = 64
 
 VALID_DEVICES = ("pc", "phone")
-VALID_CATEGORIES = ("distraction", "focus", "commute")
+VALID_CATEGORIES = ("distraction", "focus", "commute", "utility")
 VALID_MODES = ("walking", "bus")
 NOTION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}$")
 
@@ -83,7 +84,7 @@ async def handle_activity(request: web.Request) -> web.Response:
     if device not in VALID_DEVICES:
         return _bad("device must be 'pc' or 'phone'")
     if category not in VALID_CATEGORIES:
-        return _bad("category must be 'focus', 'distraction' or 'commute'")
+        return _bad("category must be 'focus', 'distraction', 'utility' or 'commute'")
     if not app_name and category != "commute":
         return _bad("app is required")
     if not isinstance(title, str) or len(title) > MAX_TITLE_LEN:
@@ -145,6 +146,7 @@ async def handle_activity(request: web.Request) -> web.Response:
             "reward": result["reward"],
             "distraction_today": result["distraction_total"],
             "focus_today": result["focus_total"],
+            "notion_utility_today": result["notion_utility_total"],
             "commute_walking_today": result["commute_walking_total"],
             "commute_bus_today": result["commute_bus_total"],
             "balance": balance,
@@ -179,14 +181,35 @@ async def handle_task_complete(request: web.Request) -> web.Response:
     except Exception:
         log.exception("completing task %s failed", task_id)
         return web.json_response({"error": "failed to update task"}, status=502)
-    return await handle_dashboard(request)
+    # The task is Done in Notion already; a failed dashboard refresh must not report a failed completion.
+    try:
+        data = await get_dashboard_data()
+    except Exception:
+        log.exception("dashboard refresh after completing %s failed", task_id)
+        data = {}
+    return web.json_response(
+        dict(data, ok=True, completed_task={"id": task_id, "status": "Done"}),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
-async def handle_webapp(request: web.Request) -> web.StreamResponse:
-    if not os.path.exists(WEBAPP_PATH):
+def _read_webapp() -> bytes | None:
+    try:
+        with open(WEBAPP_PATH, "rb") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+async def handle_webapp(request: web.Request) -> web.Response:
+    # Read on every request (no caching) so a redeployed page is live at once.
+    body = await asyncio.to_thread(_read_webapp)
+    if body is None:
         return web.Response(status=404, text="webapp/index.html not found")
-    return web.FileResponse(
-        WEBAPP_PATH,
+    return web.Response(
+        body=body,
+        content_type="text/html",
+        charset="utf-8",
         headers={
             "Cache-Control": "no-store",
             # The page URL carries ?secret=; never leak it to the CDN through the Referer header.

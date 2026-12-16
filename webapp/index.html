@@ -2,228 +2,481 @@
 <html lang="uz">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#0b0f17">
-<title>Life OS</title>
+<meta name="theme-color" content="#07090f">
+<title>Life OS — Command Center</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <style>
   :root {
-    --bg: #0b0f17; --card: #131a26; --card2: #1a2333; --line: #243047;
-    --text: #e6ebf5; --muted: #8b97ad; --accent: #7c5cff;
-    --ml: #7c5cff; --arab: #22c55e; --uni: #3b82f6; --eng: #f59e0b; --admin: #94a3b8;
-    --commute: #06b6d4; --distract: #ef4444;
-    --radius: 16px;
+    --bg: #07090f;
+    --panel: rgba(16, 21, 33, 0.58);
+    --panel-2: rgba(24, 31, 47, 0.62);
+    --line: rgba(148, 163, 184, 0.13);
+    --text: #e6edf6;
+    --muted: #7d8aa0;
+    --cyan: #00f5d4;
+    --emerald: #10b981;
+    --amber: #f59e0b;
+    --crimson: #ef4444;
+    --violet: #8b5cf6;
+    --sky: #38bdf8;
+    --slate: #64748b;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --nav-h: 68px;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { margin: 0; background: var(--bg); color: var(--text);
-    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif; }
-  body { padding: 0 0 calc(76px + env(safe-area-inset-bottom)); }
-  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between;
-    padding: 14px 16px 10px; background: linear-gradient(var(--bg) 70%, transparent); }
-  header h1 { margin: 0; font-size: 19px; letter-spacing: .2px; }
-  header .sub { color: var(--muted); font-size: 12px; }
-  .icon-btn { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 12px;
-    width: 38px; height: 38px; font-size: 17px; cursor: pointer; }
-  main { padding: 0 14px; max-width: 640px; margin: 0 auto; }
-  .tab { display: none; animation: fade .18s ease; }
-  .tab.active { display: block; }
-  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; }
-  .card h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
-  .bank { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-  .bank .num { font-size: 44px; font-weight: 800; line-height: 1; letter-spacing: -1px; }
-  .bank .unit { color: var(--muted); font-size: 14px; margin-left: 4px; }
-  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
-  .badge.ok { background: rgba(34,197,94,.14); color: #4ade80; }
-  .badge.lock { background: rgba(239,68,68,.14); color: #f87171; }
-  .lock-note { margin-top: 10px; color: var(--muted); font-size: 13px; }
-  .kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-  .kpi { background: var(--card2); border-radius: 12px; padding: 12px; }
-  .kpi .v { font-size: 22px; font-weight: 700; }
-  .kpi .l { color: var(--muted); font-size: 12px; }
-  .req { margin-top: 12px; }
-  .bar { height: 8px; background: var(--card2); border-radius: 99px; overflow: hidden; }
-  .bar > i { display: block; height: 100%; border-radius: 99px; transition: width .4s ease; }
-  .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .muted { color: var(--muted); font-size: 13px; }
-  .donut-wrap { position: relative; height: 230px; }
-  .donut-center { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; text-align: center; }
-  .donut-center b { font-size: 26px; display: block; }
-  .chart-box { position: relative; height: 280px; }
-  .task { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
-  .task:first-of-type { border-top: 0; }
-  .task .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .task .name.done { color: var(--muted); text-decoration: line-through; }
-  .task .prio { color: #fbbf24; font-weight: 700; }
-  .done-btn { border: 0; border-radius: 10px; padding: 9px 12px; background: var(--accent); color: #fff; font-weight: 700; cursor: pointer; white-space: nowrap; }
-  .done-btn[disabled] { opacity: .5; }
-  .goal { margin-bottom: 14px; }
-  .goal:last-child { margin-bottom: 0; }
-  .goal .row { margin-bottom: 6px; font-size: 14px; }
-  .seg { display: inline-flex; background: var(--card2); border-radius: 10px; padding: 3px; margin-bottom: 12px; }
-  .seg button { border: 0; background: transparent; color: var(--muted); padding: 6px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; }
-  .seg button.on { background: var(--accent); color: #fff; }
-  .streak-top { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .streak-top .big { font-size: 40px; font-weight: 800; line-height: 1.1; }
-  .shields { display: flex; gap: 8px; margin-top: 6px; font-size: 26px; }
-  .shields .off { opacity: .22; filter: grayscale(1); }
-  .heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 1fr); gap: 4px; overflow-x: auto; padding-bottom: 4px; }
-  .heat i { width: 15px; height: 15px; border-radius: 4px; background: #1f2937; display: block; }
-  .heat i.perfect { background: #22c55e; } .heat i.ok { background: #15803d; }
-  .heat i.freeze { background: #38bdf8; } .heat i.missed { background: #7f1d1d; }
-  .heat i.today { outline: 2px solid var(--text); outline-offset: 1px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--muted); }
-  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
-  nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: grid; grid-template-columns: repeat(4, 1fr);
-    background: rgba(11,15,23,.94); backdrop-filter: blur(10px); border-top: 1px solid var(--line);
-    padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); }
-  nav button { border: 0; background: transparent; color: var(--muted); padding: 8px 4px; border-radius: 12px; cursor: pointer;
-    font-size: 12px; font-weight: 600; display: flex; flex-direction: column; align-items: center; gap: 2px; }
-  nav button span { font-size: 20px; }
-  nav button.on { color: var(--text); background: var(--card); }
-  .error { background: rgba(239,68,68,.12); border: 1px solid rgba(239,68,68,.4); color: #fca5a5; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
-  div.empty { color: var(--muted); text-align: center; padding: 18px 0; }
-  .skeleton { height: 120px; border-radius: var(--radius); background: linear-gradient(90deg, var(--card) 0%, var(--card2) 50%, var(--card) 100%);
-    background-size: 200% 100%; animation: shimmer 1.2s infinite; margin-bottom: 12px; }
-  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background-color: var(--bg);
+    background-image:
+      radial-gradient(900px 500px at 85% -10%, rgba(0, 245, 212, 0.10), transparent 60%),
+      radial-gradient(700px 500px at -10% 30%, rgba(139, 92, 246, 0.10), transparent 60%),
+      linear-gradient(rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px);
+    background-size: auto, auto, 32px 32px, 32px 32px;
+    background-attachment: fixed;
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 15px;
+    min-height: 100vh;
+    padding: 14px 14px calc(var(--nav-h) + 24px + env(safe-area-inset-bottom));
+    overflow-x: hidden;
+  }
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--muted); }
+
+  /* ---------- header ---------- */
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  .brand { display: flex; flex-direction: column; gap: 2px; }
+  .brand h1 { margin: 0; font-size: 19px; font-weight: 800; letter-spacing: 0.02em; }
+  .brand h1 span { color: var(--cyan); text-shadow: 0 0 14px rgba(0, 245, 212, 0.55); }
+  .brand small { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0.08em; }
+  .live-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
+    box-shadow: 0 0 8px var(--emerald); margin-right: 6px; animation: blink 2s infinite; vertical-align: 1px; }
+  .btn {
+    font: 600 13px var(--sans); color: var(--text); background: var(--panel-2);
+    border: 1px solid var(--line); border-radius: 12px; padding: 9px 13px; cursor: pointer;
+    transition: transform .15s ease, border-color .2s ease, box-shadow .2s ease;
+  }
+  .btn:active { transform: scale(0.96); }
+  .btn:hover { border-color: rgba(0, 245, 212, 0.45); box-shadow: 0 0 14px rgba(0, 245, 212, 0.18); }
+  .btn.spin .ico { display: inline-block; animation: rotate 0.9s linear infinite; }
+
+  /* ---------- banners ---------- */
+  .alert { display: none; border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; font-size: 13.5px; line-height: 1.45;
+    border: 1px solid rgba(239, 68, 68, 0.55); background: rgba(127, 29, 29, 0.35); }
+  .alert.show { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; }
+  .alert.warn { border-color: rgba(245, 158, 11, 0.5); background: rgba(120, 53, 15, 0.3); }
+  .alert .btn { padding: 6px 10px; font-size: 12px; flex: none; }
+
+  /* ---------- cards ---------- */
+  .card {
+    position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 18px;
+    padding: 16px; margin-bottom: 12px;
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 32px rgba(0, 0, 0, 0.35);
+  }
+  .card::before, .card::after {
+    content: ""; position: absolute; width: 14px; height: 14px; pointer-events: none; opacity: .55;
+  }
+  .card::before { top: 7px; left: 7px; border-top: 2px solid var(--cyan); border-left: 2px solid var(--cyan); border-radius: 4px 0 0 0; }
+  .card::after { bottom: 7px; right: 7px; border-bottom: 2px solid var(--cyan); border-right: 2px solid var(--cyan); border-radius: 0 0 4px 0; }
+  .card-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font: 600 11px var(--mono); letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); margin: 0 0 12px;
+  }
+  .card-title::before { content: ""; width: 6px; height: 6px; background: var(--cyan); box-shadow: 0 0 8px var(--cyan); margin-right: 8px; flex: none; }
+  .card-title > span:first-child { flex: 1; }
+  .chip { font: 600 10.5px var(--mono); letter-spacing: 0.06em; padding: 3px 8px; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--muted); background: rgba(255, 255, 255, 0.03); white-space: nowrap; }
+
+  /* ---------- status banner ---------- */
+  .status { border-radius: 18px; padding: 15px 16px; margin-bottom: 12px; border: 1.5px solid var(--line);
+    background: var(--panel); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); transition: border-color .4s, box-shadow .4s; }
+  .status .head { font: 800 16px var(--mono); letter-spacing: 0.08em; }
+  .status .sub { margin-top: 6px; font-size: 13.5px; color: #cbd5e1; line-height: 1.4; word-break: break-word; }
+  .status.locked { border-color: var(--crimson); animation: pulse-red 1.6s ease-in-out infinite; }
+  .status.locked .head { color: #fca5a5; text-shadow: 0 0 14px rgba(239, 68, 68, 0.6); }
+  .status.open { border-color: var(--emerald); box-shadow: 0 0 26px rgba(16, 185, 129, 0.28), inset 0 0 22px rgba(16, 185, 129, 0.08); }
+  .status.open .head { color: #6ee7b7; text-shadow: 0 0 14px rgba(16, 185, 129, 0.6); }
+  .status.unknown .head { color: var(--amber); }
+
+  /* ---------- reactor gauge ---------- */
+  .reactor { display: grid; grid-template-columns: 1fr; place-items: center; }
+  .gauge { position: relative; width: 220px; height: 220px; }
+  .gauge svg { width: 100%; height: 100%; overflow: visible; }
+  .gauge .ring-bg { fill: none; stroke: rgba(148, 163, 184, 0.12); stroke-width: 12; }
+  .gauge .arc { fill: none; stroke-width: 12; stroke-linecap: round; transition: stroke-dashoffset 1.3s cubic-bezier(.22, 1, .36, 1), stroke .4s; }
+  .gauge .orbit { fill: none; stroke: rgba(0, 245, 212, 0.28); stroke-width: 1.2; stroke-dasharray: 3 7; transform-origin: 100px 100px; animation: rotate 24s linear infinite; }
+  .gauge .tick { stroke: rgba(148, 163, 184, 0.25); stroke-width: 1.2; }
+  .gauge .tick.major { stroke: rgba(148, 163, 184, 0.55); stroke-width: 2; }
+  .gauge-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .gauge-value { font: 800 40px var(--mono); letter-spacing: -0.02em; line-height: 1; }
+  .gauge-unit { font: 600 12px var(--mono); color: var(--muted); margin-top: 4px; letter-spacing: 0.12em; }
+  .gauge-label { font: 600 10px var(--mono); color: var(--cyan); margin-top: 10px; letter-spacing: 0.22em; opacity: .85; }
+  .glow-cyan { filter: drop-shadow(0 0 8px rgba(0, 245, 212, 0.65)); }
+  .glow-amber { filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.65)); }
+  .glow-crimson { filter: drop-shadow(0 0 8px rgba(239, 68, 68, 0.7)); }
+
+  /* ---------- KPI ---------- */
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; width: 100%; }
+  .kpi { background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px; padding: 11px 10px; min-width: 0; }
+  .kpi .v { font: 700 22px var(--mono); line-height: 1.1; }
+  .kpi .l { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .kpi .s { font: 500 11px var(--mono); color: #a5b4c8; margin-top: 6px; line-height: 1.35; overflow-wrap: anywhere; }
+  .kpi.focus .v { color: var(--cyan); text-shadow: 0 0 12px rgba(0, 245, 212, 0.35); }
+  .kpi.road .v { color: var(--sky); }
+  .kpi.bad .v { color: var(--crimson); text-shadow: 0 0 12px rgba(239, 68, 68, 0.35); }
+  .kpi.okv .v { color: var(--emerald); }
+
+  /* ---------- missions ---------- */
+  .mission { display: flex; align-items: center; gap: 10px; padding: 11px 0; border-top: 1px solid var(--line); transition: opacity .35s; }
+  .mission:first-child { border-top: none; padding-top: 2px; }
+  .mission .badge { font: 800 11px var(--mono); color: #fff; background: linear-gradient(135deg, var(--crimson), var(--amber));
+    border-radius: 7px; padding: 3px 6px; box-shadow: 0 0 12px rgba(239, 68, 68, 0.45); flex: none; }
+  .mission .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--slate); flex: none; margin: 0 9px 0 6px; }
+  .mission .body { flex: 1; min-width: 0; }
+  .mission .name { font-weight: 600; font-size: 14.5px; line-height: 1.3; word-break: break-word; }
+  .mission .meta { font: 500 11.5px var(--mono); color: var(--muted); margin-top: 3px; }
+  .mission.done { opacity: .5; }
+  .mission.done .name { text-decoration: line-through; text-decoration-color: rgba(16, 185, 129, 0.8); }
+  .done-btn { font: 700 12.5px var(--sans); color: #04130f; background: linear-gradient(135deg, var(--cyan), var(--emerald));
+    border: none; border-radius: 11px; padding: 9px 11px; cursor: pointer; white-space: nowrap; flex: none;
+    box-shadow: 0 0 16px rgba(0, 245, 212, 0.35); transition: transform .12s, box-shadow .2s, opacity .2s; }
+  .done-btn:active { transform: scale(0.94); }
+  .done-btn[disabled] { opacity: .6; }
+  .done-mark { font-size: 18px; flex: none; }
+  .empty-state { text-align: center; color: var(--muted); padding: 18px 6px; font-size: 13.5px; }
+
+  /* ---------- charts ---------- */
+  .chart-box { position: relative; height: 230px; }
+  .chart-box.tall { height: 290px; }
+  .donut-wrap { position: relative; height: 210px; }
+  .donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+  .donut-center b { font: 800 30px var(--mono); }
+  .donut-center span { font: 500 11px var(--mono); color: var(--muted); letter-spacing: 0.1em; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 12px; font-size: 12.5px; color: #cbd5e1; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  /* ---------- goals ---------- */
+  .goal { padding: 13px 0; border-top: 1px solid var(--line); }
+  .goal:first-of-type { border-top: none; padding-top: 0; }
+  .goal-head { display: flex; align-items: center; gap: 10px; }
+  .goal-ico { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; font-size: 19px; flex: none;
+    background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line); }
+  .goal-name { font-weight: 700; font-size: 14.5px; }
+  .lock-badge { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font: 600 10.5px var(--mono);
+    padding: 2px 7px; border-radius: 6px; border: 1px solid; letter-spacing: 0.04em; }
+  .goal-nums { margin-left: auto; text-align: right; }
+  .goal-nums b { font: 700 15px var(--mono); }
+  .goal-nums div { font: 500 11px var(--mono); color: var(--muted); margin-top: 2px; }
+  .bar { height: 9px; border-radius: 99px; background: rgba(148, 163, 184, 0.12); overflow: hidden; margin-top: 10px; }
+  .bar > i { display: block; height: 100%; width: 0; border-radius: 99px; transition: width 1.1s cubic-bezier(.22, 1, .36, 1); }
+  .goal-foot { display: flex; justify-content: space-between; font: 500 11px var(--mono); color: var(--muted); margin-top: 6px; }
+  .goal-foot .win { color: var(--emerald); font-weight: 700; }
+  .utility-note { display: flex; gap: 10px; align-items: center; font-size: 12.5px; color: #cbd5e1; }
+
+  /* ---------- trend ---------- */
+  .seg { display: inline-flex; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
+  .seg button { font: 700 12.5px var(--mono); color: var(--muted); background: none; border: none; padding: 7px 14px; border-radius: 9px; cursor: pointer; transition: all .2s; }
+  .seg button.active { color: #04130f; background: var(--cyan); box-shadow: 0 0 14px rgba(0, 245, 212, 0.45); }
+  .stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+  .commute-split { display: flex; height: 12px; border-radius: 99px; overflow: hidden; background: rgba(148, 163, 184, 0.12); margin: 12px 0 8px; }
+  .commute-split i { display: block; height: 100%; transition: width 1s ease; }
+  .commute-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+  /* ---------- streak ---------- */
+  .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: center; }
+  .flame-box { text-align: center; }
+  .flame { font-size: 62px; line-height: 1; display: inline-block; filter: drop-shadow(0 0 18px rgba(245, 158, 11, 0.75)); animation: flicker 1.9s ease-in-out infinite; transform-origin: 50% 90%; }
+  .flame.cold { filter: grayscale(1) opacity(.45); animation: none; }
+  .streak-num { font: 800 54px var(--mono); line-height: 1; margin-top: 6px;
+    background: linear-gradient(180deg, #fde68a, var(--amber) 45%, var(--crimson)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .streak-cap { font: 600 11px var(--mono); color: var(--muted); letter-spacing: 0.14em; margin-top: 4px; }
+  .side-stats { display: flex; flex-direction: column; gap: 8px; }
+  .shields { display: flex; gap: 6px; font-size: 26px; margin-top: 4px; }
+  .shields span { transition: filter .3s, opacity .3s; }
+  .shields span.off { filter: grayscale(1); opacity: .25; }
+  .rule { display: flex; gap: 12px; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); }
+  .rule:first-child { border-top: none; padding-top: 0; }
+  .rule .tick { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font: 800 14px var(--mono); flex: none; }
+  .rule .tick.ok { color: #04130f; background: var(--emerald); box-shadow: 0 0 14px rgba(16, 185, 129, 0.6); }
+  .rule .tick.no { color: var(--crimson); border: 1.5px solid var(--crimson); }
+  .rule .tick.unk { color: var(--amber); border: 1.5px dashed var(--amber); }
+  .rule b { display: block; font-size: 14px; }
+  .rule small { font: 500 11.5px var(--mono); color: var(--muted); }
+  .verdict { margin-top: 10px; font: 600 12px var(--mono); padding: 9px 11px; border-radius: 11px; background: rgba(255, 255, 255, 0.03); border: 1px dashed var(--line); }
+  .heat-wrap { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
+  .heat-days { display: grid; grid-template-rows: repeat(7, 15px); gap: 4px; font: 500 9.5px var(--mono); color: var(--muted); }
+  .heat-days span { line-height: 15px; }
+  .heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 15px); grid-auto-columns: 15px; gap: 4px; }
+  .heat .c { width: 15px; height: 15px; border-radius: 4px; background: rgba(148, 163, 184, 0.10); cursor: pointer; transition: transform .12s; border: none; padding: 0; }
+  .heat .c:active { transform: scale(1.25); }
+  .heat .c.perfect { background: var(--emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.55); }
+  .heat .c.ok { background: #0f766e; }
+  .heat .c.freeze { background: var(--sky); box-shadow: 0 0 6px rgba(56, 189, 248, 0.5); }
+  .heat .c.missed { background: #991b1b; }
+  .heat .c.pad { visibility: hidden; }
+  .heat .c.sel { outline: 2px solid var(--text); outline-offset: 1px; }
+  .heat .c.today { outline: 1.5px dashed var(--cyan); outline-offset: 1px; }
+  .inspect { margin-top: 10px; min-height: 42px; font: 500 12.5px var(--mono); color: #cbd5e1; padding: 10px 12px; border-radius: 12px;
+    background: rgba(0, 245, 212, 0.05); border: 1px solid rgba(0, 245, 212, 0.18); }
+
+  /* ---------- nav ---------- */
+  nav {
+    position: fixed; left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); height: var(--nav-h); z-index: 20;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px;
+    background: rgba(10, 14, 23, 0.78); border: 1px solid var(--line); border-radius: 20px;
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+  }
+  nav button { position: relative; background: none; border: none; color: var(--muted); border-radius: 14px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font: 700 11px var(--sans); transition: color .2s, background .2s; }
+  nav button .i { font-size: 19px; transition: transform .2s; }
+  nav button.active { color: var(--text); background: rgba(0, 245, 212, 0.08); }
+  nav button.active .i { transform: translateY(-1px) scale(1.08); }
+  nav button.active::after { content: ""; position: absolute; top: 3px; width: 26px; height: 3px; border-radius: 3px; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
+
+  .tab { display: none; }
+  .tab.active { display: block; animation: fadeUp .35s ease both; }
+  .toast { position: fixed; left: 50%; bottom: calc(var(--nav-h) + 26px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(20px);
+    background: rgba(16, 185, 129, 0.95); color: #04130f; font: 700 13px var(--sans); padding: 10px 16px; border-radius: 12px;
+    opacity: 0; pointer-events: none; transition: all .3s; z-index: 30; box-shadow: 0 0 22px rgba(16, 185, 129, 0.5); max-width: 90vw; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.err { background: rgba(239, 68, 68, 0.95); color: #fff; box-shadow: 0 0 22px rgba(239, 68, 68, 0.5); }
+
+  /* ---------- skeleton ---------- */
+  .skel { position: relative; color: transparent !important; text-shadow: none !important; border-radius: 8px; overflow: hidden;
+    background: rgba(148, 163, 184, 0.10) !important; -webkit-text-fill-color: transparent; }
+  .skel::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent); animation: shimmer 1.3s infinite; }
+  .skel-row { height: 46px; margin: 8px 0; }
+
+  @keyframes pulse-red { 0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45), inset 0 0 18px rgba(239, 68, 68, 0.08); }
+    50% { box-shadow: 0 0 26px 3px rgba(239, 68, 68, 0.45), inset 0 0 24px rgba(239, 68, 68, 0.16); } }
+  @keyframes rotate { to { transform: rotate(360deg); } }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  @keyframes shimmer { to { transform: translateX(100%); } }
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @keyframes flicker { 0%, 100% { transform: scale(1) rotate(-1deg); } 25% { transform: scale(1.06, 0.97) rotate(1.5deg); }
+    50% { transform: scale(0.97, 1.05) rotate(-1.5deg); } 75% { transform: scale(1.04) rotate(1deg); } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
-<body>
+<body class="loading">
+
 <header>
-  <div>
-    <h1>Life OS</h1>
-    <div class="sub" id="updated">Yuklanmoqda…</div>
+  <div class="brand">
+    <h1>LIFE OS <span>//</span> COMMAND</h1>
+    <small><span class="live-dot"></span><span id="synced">SINXRONLANMOQDA…</span></small>
   </div>
-  <button class="icon-btn" id="refresh" aria-label="Yangilash">↻</button>
+  <button class="btn" id="refresh" type="button"><span class="ico">🔄</span> Yangilash</button>
 </header>
 
-<main>
-  <div id="error" class="error" hidden></div>
-  <div id="loading"><div class="skeleton"></div><div class="skeleton"></div></div>
+<div class="alert" id="error"><span id="error-text"></span><button class="btn" type="button" id="retry">Qayta urinish</button></div>
+<div class="alert warn" id="partial"></div>
 
-  <!-- Asosiy -->
-  <section class="tab active" id="tab-home">
-    <div class="card">
-      <h2>Token Bank</h2>
-      <div class="bank">
-        <div><span class="num" id="balance">–</span><span class="unit">daq</span></div>
-        <span class="badge" id="lock-badge"></span>
+<!-- ======================= TAB 1: ASOSIY ======================= -->
+<section class="tab active" id="tab-home">
+  <div class="status" id="status">
+    <div class="head skel" id="status-head">⚔️ JANGOVAR REJIM — OCHIQ</div>
+    <div class="sub skel" id="status-sub">Holat yuklanmoqda…</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>Token Reaktori</span><span class="chip" id="reactor-chip">BANK</span></div>
+    <div class="reactor">
+      <div class="gauge">
+        <svg viewBox="0 0 200 200" aria-hidden="true">
+          <defs>
+            <linearGradient id="grad-cyan" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00f5d4"/><stop offset="1" stop-color="#10b981"/></linearGradient>
+            <linearGradient id="grad-amber" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fde68a"/><stop offset="1" stop-color="#f59e0b"/></linearGradient>
+            <linearGradient id="grad-crimson" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f87171"/><stop offset="1" stop-color="#b91c1c"/></linearGradient>
+          </defs>
+          <g id="ticks"></g>
+          <circle class="ring-bg" cx="100" cy="100" r="80"/>
+          <circle class="arc glow-cyan" id="arc" cx="100" cy="100" r="80" stroke="url(#grad-cyan)" transform="rotate(-90 100 100)"/>
+          <circle class="orbit" cx="100" cy="100" r="64"/>
+        </svg>
+        <div class="gauge-center">
+          <div class="gauge-value skel" id="balance">+00</div>
+          <div class="gauge-unit">DAQ</div>
+          <div class="gauge-label">TOKEN REAKTORI</div>
+        </div>
       </div>
-      <div class="lock-note" id="lock-note"></div>
-    </div>
-    <div class="card">
-      <h2>Bugun</h2>
-      <div class="donut-wrap">
-        <canvas id="donut"></canvas>
-        <div class="donut-center"><div><b id="donut-total">0</b><span class="muted">fokus daq</span></div></div>
-      </div>
-      <div class="legend" id="donut-legend"></div>
-      <div class="req">
-        <div class="row muted"><span>Strek sharti</span><span id="req-text"></span></div>
-        <div class="bar"><i id="req-bar" style="width:0;background:var(--accent)"></i></div>
-      </div>
-    </div>
-    <div class="card">
       <div class="kpis">
-        <div class="kpi"><div class="v" id="k-focus">0</div><div class="l">Fokus, daq</div></div>
-        <div class="kpi"><div class="v" id="k-distract" style="color:#f87171">0</div><div class="l">Chalg'ish, daq</div></div>
-        <div class="kpi"><div class="v" id="k-walk">0</div><div class="l">🚶 Piyoda, daq</div></div>
-        <div class="kpi"><div class="v" id="k-bus">0</div><div class="l">🚌 Avtobus, daq</div></div>
+        <div class="kpi focus"><div class="v skel" id="k-focus">00</div><div class="l">Bugungi Fokus</div><div class="s skel" id="k-focus-s">norma 00</div></div>
+        <div class="kpi road"><div class="v skel" id="k-road">00</div><div class="l">Yo'l</div><div class="s skel" id="k-road-s">🚶 0 · 🚌 0</div></div>
+        <div class="kpi bad" id="k-distract-box"><div class="v skel" id="k-distract">00</div><div class="l">Chalg'ish</div><div class="s skel" id="k-distract-s">limit 30</div></div>
       </div>
     </div>
-    <div class="card">
-      <h2>Bugungi vazifalar</h2>
-      <div id="tasks"></div>
-    </div>
-  </section>
+  </div>
 
-  <!-- Maqsadlar -->
-  <section class="tab" id="tab-goals">
-    <div class="card">
-      <h2>Haftalik maqsadlar (7 kun)</h2>
-      <div id="goal-bars"></div>
-    </div>
-    <div class="card">
-      <h2>Top ilovalar (7 kun)</h2>
-      <div class="chart-box"><canvas id="apps"></canvas></div>
-    </div>
-  </section>
+  <div class="card">
+    <div class="card-title"><span>Bugungi Missiyalar</span><span class="chip" id="mission-count">0/0</span></div>
+    <div id="missions"><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div></div>
+  </div>
 
-  <!-- Dinamika -->
-  <section class="tab" id="tab-trend">
-    <div class="card">
-      <h2>Dinamika</h2>
-      <div class="seg" id="range">
-        <button data-days="7" class="on">7 kun</button>
-        <button data-days="30">30 kun</button>
-      </div>
-      <div class="chart-box" style="height:320px"><canvas id="trend"></canvas></div>
-    </div>
-  </section>
+  <div class="card">
+    <div class="card-title"><span>Bugungi vaqt taqsimoti</span></div>
+    <div class="donut-wrap"><canvas id="donut"></canvas>
+      <div class="donut-center"><b id="donut-total">0</b><span>DAQ JAMI</span></div></div>
+    <div class="legend" id="donut-legend"></div>
+  </div>
+</section>
 
-  <!-- Strek -->
-  <section class="tab" id="tab-streak">
-    <div class="card">
-      <div class="streak-top">
-        <div><div class="muted">🔥 Joriy strek</div><div class="big" id="s-current">0</div></div>
-        <div><div class="muted">🏆 Eng yaxshi</div><div class="big" id="s-best">0</div></div>
+<!-- ======================= TAB 2: MAQSADLAR ======================= -->
+<section class="tab" id="tab-goals">
+  <div class="card">
+    <div class="card-title"><span>Top-5 · 7 kun</span><span class="chip">1 MAQSAD = 1 ILOVA</span></div>
+    <div id="goal-list"><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div></div>
+  </div>
+  <div class="card">
+    <div class="utility-note"><span style="font-size:22px">🛠</span>
+      <div><b>Notion — yordamchi vosita</b> (maqsad emas)<br><span class="muted mono" id="notion-line">bugun 0 / 10 daq · mukofotsiz</span></div></div>
+    <div class="bar"><i id="notion-bar" style="background:var(--amber)"></i></div>
+  </div>
+  <div class="card">
+    <div class="card-title"><span>Top ilovalar · 7 kun</span></div>
+    <div class="chart-box tall"><canvas id="apps-chart"></canvas></div>
+    <div class="empty-state" id="apps-empty" style="display:none">Hali kuzatilgan ilova yo'q</div>
+  </div>
+</section>
+
+<!-- ======================= TAB 3: DINAMIKA ======================= -->
+<section class="tab" id="tab-trend">
+  <div class="card">
+    <div class="card-title"><span>Dinamika</span>
+      <span class="seg" id="range"><button type="button" data-range="7" class="active">7 Kun</button><button type="button" data-range="30">30 Kun</button></span></div>
+    <div class="stats3">
+      <div class="kpi focus"><div class="v" id="t-total">0</div><div class="l">Jami fokus</div></div>
+      <div class="kpi okv"><div class="v" id="t-avg">0</div><div class="l">O'rtacha / kun</div></div>
+      <div class="kpi bad"><div class="v" id="t-distract">0</div><div class="l">Chalg'ish</div></div>
+    </div>
+    <div class="chart-box tall"><canvas id="trend-chart"></canvas></div>
+  </div>
+  <div class="card">
+    <div class="card-title"><span>Yo'l vaqti (Commute)</span><span class="chip" id="commute-range">7 KUN</span></div>
+    <div class="commute-row">
+      <div class="kpi road"><div class="v" id="c-walk">0</div><div class="l">🚶 Piyoda, daq</div></div>
+      <div class="kpi road"><div class="v" id="c-bus" style="color:var(--violet)">0</div><div class="l">🚌 Avtobus, daq</div></div>
+    </div>
+    <div class="commute-split"><i id="c-walk-bar" style="background:var(--sky)"></i><i id="c-bus-bar" style="background:var(--violet)"></i></div>
+    <div class="muted mono" style="font-size:11.5px" id="c-note">Avtobusda Quizlet bilan Arab tilini takrorlang.</div>
+  </div>
+</section>
+
+<!-- ======================= TAB 4: STREK ======================= -->
+<section class="tab" id="tab-streak">
+  <div class="card">
+    <div class="hero">
+      <div class="flame-box">
+        <div class="flame" id="flame">🔥</div>
+        <div class="streak-num" id="streak-cur">0</div>
+        <div class="streak-cap">JORIY STREK · KUN</div>
       </div>
-      <div style="margin-top:12px">
-        <div class="muted">Muzlatish qalqonlari</div>
-        <div class="shields" id="shields"></div>
+      <div class="side-stats">
+        <div class="kpi"><div class="v" id="streak-best" style="color:var(--amber)">0</div><div class="l">🏆 Eng yaxshi rekord</div></div>
+        <div class="kpi"><div class="l">🛡️ Himoya Qalqonlari</div>
+          <div class="shields" id="shields"><span class="off">🛡️</span><span class="off">🛡️</span></div>
+          <div class="s" id="shield-count">0/2</div></div>
       </div>
     </div>
-    <div class="card">
-      <h2>90 kunlik faollik</h2>
+    <div class="muted" style="font-size:12px;margin-top:12px;line-height:1.45">Har 7 kunlik uzluksiz strek uchun +1 qalqon (maks. 2). Qalqon bitta o'tkazib yuborilgan kunni strekni uzmasdan himoya qiladi.</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>Bugungi 3 qoida</span><span class="chip">YAKUN 22:15</span></div>
+    <div id="rules"></div>
+    <div class="verdict" id="verdict">—</div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><span>90 kunlik faollik</span></div>
+    <div class="heat-wrap">
+      <div class="heat-days"><span>Du</span><span></span><span>Ch</span><span></span><span>Ju</span><span></span><span>Ya</span></div>
       <div class="heat" id="heat"></div>
-      <div class="legend">
-        <span style="--c:#22c55e">a'lo</span><span style="--c:#15803d">bajarildi</span>
-        <span style="--c:#38bdf8">qalqon</span><span style="--c:#7f1d1d">o'tkazildi</span><span style="--c:#1f2937">ma'lumot yo'q</span>
-      </div>
     </div>
-  </section>
-</main>
+    <div class="legend" id="heat-legend"></div>
+    <div class="inspect" id="inspect">Kunni ko'rish uchun katakchani bosing.</div>
+  </div>
+</section>
 
 <nav id="nav">
-  <button data-tab="home" class="on"><span>🏠</span>Asosiy</button>
-  <button data-tab="goals"><span>🎯</span>Maqsadlar</button>
-  <button data-tab="trend"><span>📈</span>Dinamika</button>
-  <button data-tab="streak"><span>🔥</span>Strek</button>
+  <button type="button" data-tab="home" class="active"><span class="i">⚡</span>Asosiy</button>
+  <button type="button" data-tab="goals"><span class="i">🎯</span>Maqsadlar</button>
+  <button type="button" data-tab="trend"><span class="i">📈</span>Dinamika</button>
+  <button type="button" data-tab="streak"><span class="i">🔥</span>Strek</button>
 </nav>
+<div class="toast" id="toast"></div>
+
+<noscript><div class="alert show">JavaScript o'chirilgan — panel ishlashi uchun uni yoqing.</div></noscript>
 
 <script>
 (function () {
   "use strict";
-  var tg = window.Telegram && window.Telegram.WebApp;
-  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
 
-  // The secret arrives once in ?secret=; keep it for this session and drop it from the address bar.
-  var params = new URLSearchParams(location.search);
-  var secret = params.get("secret") || sessionStorage.getItem("lifeos_secret") || "";
-  if (params.get("secret")) {
-    sessionStorage.setItem("lifeos_secret", secret);
-    history.replaceState(null, "", location.pathname);
+  // ------------------------------------------------------------------ Telegram + auth
+  var tg = window.Telegram?.WebApp || null;
+  if (tg) {
+    try { tg.ready(); tg.expand(); } catch (e) { /* outside Telegram */ }
+    try { tg.setHeaderColor("#07090f"); tg.setBackgroundColor("#07090f"); } catch (e) { /* older clients */ }
+  }
+  function haptic(kind) {
+    try {
+      if (!tg || !tg.HapticFeedback) return;
+      if (kind === "success" || kind === "error" || kind === "warning") tg.HapticFeedback.notificationOccurred(kind);
+      else if (kind === "select") tg.HapticFeedback.selectionChanged();
+      else tg.HapticFeedback.impactOccurred(kind || "medium");
+    } catch (e) { /* no haptics */ }
   }
 
+  var SECRET_KEY = "lifeos_secret";
+  var params = new URLSearchParams(window.location.search);
+  var secret = params.get("secret") || "";
+  try {
+    if (secret) localStorage.setItem(SECRET_KEY, secret);
+    else secret = localStorage.getItem(SECRET_KEY) || "";
+  } catch (e) { /* storage blocked: keep the in-memory secret */ }
+  if (params.has("secret")) {
+    // Keep the secret out of the address bar, history and screenshots.
+    params.delete("secret");
+    var rest = params.toString();
+    try { history.replaceState(null, "", window.location.pathname + (rest ? "?" + rest : "") + window.location.hash); } catch (e) { /* ignore */ }
+  }
+  function apiUrl(path) { return new URL(path, window.location.href).toString(); }
+  function api(path, options) {
+    options = options || {};
+    var headers = { "X-Webhook-Secret": secret, "Accept": "application/json" };
+    return fetch(apiUrl(path), { method: options.method || "GET", headers: headers, cache: "no-store" }).then(function (r) {
+      if (r.status === 401) throw new Error("AUTH");
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+  }
+
+  // ------------------------------------------------------------------ the user's real Top-5 goals
   var GOALS = [
-    { name: "ML & Career", key: "ml", color: "#7c5cff" },
-    { name: "Arab Tili", key: "arab", color: "#22c55e" },
-    { name: "Universitet", key: "uni", color: "#3b82f6" },
-    { name: "Texnik Ingliz tili", key: "eng", color: "#f59e0b" },
-    { name: "Tizim boshqaruvi", key: "admin", color: "#94a3b8" }
+    { goal: "ML & Career", key: "ml", icon: "🧠", color: "#00f5d4", badge: "VS Code" },
+    { goal: "Ibodat va Intizom", key: "ibodat", icon: "🕌", color: "#10b981", badge: "Al Quran + Rutina" },
+    { goal: "Arab Tili", key: "arab", icon: "📖", color: "#f59e0b", badge: "Quizlet" },
+    { goal: "Universitet (80/20)", key: "uni", icon: "🎓", color: "#8b5cf6", badge: "PDP / LMS" },
+    { goal: "Texnik Ingliz tili", key: "eng", icon: "🌐", color: "#38bdf8", badge: "Ibrat / Docs" }
   ];
-  var COLOR_COMMUTE = "#06b6d4", COLOR_DISTRACT = "#ef4444";
-  var LOCK_TEXT = { priority_task_pending: "Muhim vazifa kutmoqda", zero_balance: "Balans tugadi", unknown: "Holat noma'lum" };
+  var COMMUTE_COLOR = "#64748b", DISTRACT_COLOR = "#ef4444", NOTION_COLOR = "#f59e0b";
+  var HEAT = { perfect: "Mukammal", ok: "Bajarilgan", freeze: "Qalqon ishlatilgan", missed: "Uzilgan", empty: "Ma'lumot yo'q" };
+  var HEAT_COLORS = { perfect: "#10b981", ok: "#0f766e", freeze: "#38bdf8", missed: "#991b1b", empty: "rgba(148,163,184,0.18)" };
+  var WEEKDAYS = ["Ya", "Du", "Se", "Ch", "Pa", "Ju", "Sh"];
+  var ARC_LEN = 2 * Math.PI * 80;
 
-  var data = null, charts = {}, current = "home", trendDays = 7, dirty = {};
-  if (window.Chart) {
-    Chart.defaults.color = "#8b97ad";
-    Chart.defaults.borderColor = "#243047";
-    Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
-  }
+  var state = { data: null, tab: "home", range: 7, charts: {}, dirty: {}, busy: false, selectedDay: null };
 
+  // ------------------------------------------------------------------ helpers
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -231,218 +484,531 @@
     if (text !== undefined && text !== null) n.textContent = String(text);
     return n;
   }
-  function showError(msg) { var e = $("error"); e.textContent = msg; e.hidden = !msg; }
-  function haptic(kind) { try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(kind); } catch (e) {} }
-
-  function api(path, opts) {
-    opts = opts || {};
-    opts.headers = Object.assign({ "X-Webhook-Secret": secret }, opts.headers || {});
-    return fetch(path, opts).then(function (r) {
-      if (r.status === 401) throw new Error("Kirish rad etildi: /app tugmasini qayta bosing.");
-      if (!r.ok) throw new Error("Server xatosi (" + r.status + "). Keyinroq urinib ko'ring.");
-      return r.json();
-    });
+  function num(v) { return typeof v === "number" && isFinite(v) ? v : 0; }
+  function signed(v) { return v > 0 ? "+" + v : v < 0 ? "−" + Math.abs(v) : "0"; }
+  function parseDay(s) { var p = String(s).split("-"); return new Date(+p[0], +p[1] - 1, +p[2]); }
+  function dayLabel(s, short) {
+    var d = parseDay(s);
+    var dd = ("0" + d.getDate()).slice(-2), mm = ("0" + (d.getMonth() + 1)).slice(-2);
+    return short ? WEEKDAYS[d.getDay()] + " " + dd : dd + "." + mm;
   }
-
-  function chart(id, config) {
-    if (!window.Chart) return;
-    if (charts[id]) charts[id].destroy();
-    charts[id] = new Chart($(id), config);
+  function hexA(hex, a) {
+    var h = hex.replace("#", "");
+    return "rgba(" + parseInt(h.slice(0, 2), 16) + "," + parseInt(h.slice(2, 4), 16) + "," + parseInt(h.slice(4, 6), 16) + "," + a + ")";
   }
-
-  // ---------------------------------------------------------------- Asosiy
-  function renderHome() {
-    var t = data.today;
-    $("balance").textContent = data.balance === null || data.balance === undefined ? "–" : data.balance;
-    var badge = $("lock-badge");
-    if (data.locked) {
-      badge.className = "badge lock"; badge.textContent = "🔒 " + (LOCK_TEXT[data.lock_reason] || "Bloklangan");
-    } else {
-      badge.className = "badge ok"; badge.textContent = "🔓 Ochiq";
+  function countUp(node, to, fmt) {
+    fmt = fmt || String;
+    var from = Number(node.dataset.v || 0), start = performance.now(), dur = 900;
+    node.dataset.v = to;
+    if (from === to || matchMedia("(prefers-reduced-motion: reduce)").matches) { node.textContent = fmt(to); return; }
+    function step(t) {
+      var k = Math.min(1, (t - start) / dur), e = 1 - Math.pow(1 - k, 3);
+      node.textContent = fmt(Math.round(from + (to - from) * e));
+      if (k < 1) requestAnimationFrame(step);
     }
-    $("lock-note").textContent = data.pending_task ? "Avval bajaring: " + data.pending_task : "";
-
-    var parts = GOALS.map(function (g) { return { label: g.name, value: t.goal_mins[g.name] || 0, color: g.color }; });
-    parts.push({ label: "Yo'l", value: t.commute_walking_mins + t.commute_bus_mins, color: COLOR_COMMUTE });
-    parts.push({ label: "Chalg'ish", value: t.distract_mins, color: COLOR_DISTRACT });
-    var any = parts.some(function (p) { return p.value > 0; });
-    chart("donut", {
-      type: "doughnut",
-      data: {
-        labels: parts.map(function (p) { return p.label; }),
-        datasets: [{ data: any ? parts.map(function (p) { return p.value; }) : [1],
-          backgroundColor: any ? parts.map(function (p) { return p.color; }) : ["#1f2937"], borderWidth: 0 }]
-      },
-      options: { cutout: "72%", maintainAspectRatio: false, plugins: { legend: { display: false },
-        tooltip: { enabled: any, callbacks: { label: function (c) { return " " + c.label + ": " + c.raw + " daq"; } } } } }
+    requestAnimationFrame(step);
+  }
+  function toast(text, isError) {
+    var t = $("toast");
+    t.textContent = text;
+    t.className = "toast show" + (isError ? " err" : "");
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () { t.className = "toast" + (isError ? " err" : ""); }, 2200);
+  }
+  function showError(msg) { $("error-text").textContent = msg; $("error").classList.add("show"); }
+  function hideError() { $("error").classList.remove("show"); }
+  function unskel() {
+    document.body.classList.remove("loading");
+    Array.prototype.forEach.call(document.querySelectorAll(".skel"), function (n) {
+      if (!n.classList.contains("skel-row")) n.classList.remove("skel");
     });
-    $("donut-total").textContent = t.focus_mins;
-    var legend = $("donut-legend"); legend.innerHTML = "";
-    parts.forEach(function (p) {
-      if (!p.value) return;
-      var s = el("span", "", p.label + " " + p.value); s.style.setProperty("--c", p.color); legend.appendChild(s);
-    });
+  }
 
+  // ------------------------------------------------------------------ Chart.js theme
+  function chartReady() { return typeof window.Chart !== "undefined"; }
+  if (chartReady()) {
+    Chart.defaults.color = "#7d8aa0";
+    Chart.defaults.font.family = "'Inter', -apple-system, sans-serif";
+    Chart.defaults.font.size = 11;
+    Chart.defaults.borderColor = "rgba(148,163,184,0.08)";
+    Chart.defaults.plugins.tooltip.backgroundColor = "rgba(7,9,15,0.95)";
+    Chart.defaults.plugins.tooltip.borderColor = "rgba(0,245,212,0.35)";
+    Chart.defaults.plugins.tooltip.borderWidth = 1;
+    Chart.defaults.plugins.tooltip.padding = 10;
+    Chart.defaults.plugins.tooltip.titleFont = { family: "'JetBrains Mono', monospace", weight: "700" };
+  }
+  function vGradient(color) {
+    return function (ctx) {
+      var area = ctx.chart.chartArea;
+      if (!area) return color;
+      var g = ctx.chart.ctx.createLinearGradient(0, area.bottom, 0, area.top);
+      g.addColorStop(0, hexA(color, 0.45)); g.addColorStop(1, hexA(color, 0.95));
+      return g;
+    };
+  }
+  function hGradient(color) {
+    return function (ctx) {
+      var area = ctx.chart.chartArea;
+      if (!area) return color;
+      var g = ctx.chart.ctx.createLinearGradient(area.left, 0, area.right, 0);
+      g.addColorStop(0, hexA(color, 0.5)); g.addColorStop(1, hexA(color, 1));
+      return g;
+    };
+  }
+  function upsertChart(key, canvasId, config) {
+    if (!chartReady()) return null;
+    var existing = state.charts[key];
+    if (existing) {
+      existing.data.labels = config.data.labels;
+      existing.data.datasets = config.data.datasets;
+      existing.update();
+      return existing;
+    }
+    state.charts[key] = new Chart($(canvasId), config);
+    return state.charts[key];
+  }
+
+  // ------------------------------------------------------------------ TAB 1: Asosiy (Command Deck)
+  function renderStatus(d) {
+    var box = $("status"), head = $("status-head"), sub = $("status-sub");
+    box.className = "status";
+    if (d.locked === true) {
+      box.classList.add("locked");
+      head.textContent = "🔒 QULFLANGAN";
+      sub.textContent = d.lock_reason === "priority_task_pending" && d.pending_task
+        ? "Avval bajaring: " + d.pending_task
+        : "Token balansi tugadi — fokus bilan reaktorni qayta zaryadlang.";
+    } else if (d.locked === false) {
+      box.classList.add("open");
+      head.textContent = "⚔️ JANGOVAR REJIM — OCHIQ";
+      sub.textContent = "Barcha [!] missiyalar yopilgan. Fokusni ushlab turing, jangchi.";
+    } else {
+      box.classList.add("unknown");
+      head.textContent = "⚠️ HOLAT NOMA'LUM";
+      sub.textContent = "Notion bilan aloqa yo'q — qulf holatini tekshirib bo'lmadi.";
+    }
+  }
+
+  function renderReactor(balance) {
+    var arc = $("arc"), value = $("balance"), chip = $("reactor-chip");
+    var b = typeof balance === "number" ? balance : null;
+    var scale = b === null ? 120 : Math.max(120, Math.ceil(Math.abs(b) / 60) * 60);
+    var ratio = b === null ? 0 : Math.min(1, Math.abs(b) / scale);
+    var tone = b === null ? "cyan" : b <= 0 ? "crimson" : b < 30 ? "amber" : "cyan";
+    arc.setAttribute("stroke", "url(#grad-" + tone + ")");
+    arc.setAttribute("class", "arc glow-" + tone);
+    requestAnimationFrame(function () { arc.style.strokeDashoffset = (ARC_LEN * (1 - ratio)).toFixed(1); });
+    value.style.color = tone === "crimson" ? "#fca5a5" : tone === "amber" ? "#fde68a" : "#e6fffb";
+    if (b === null) { value.textContent = "—"; chip.textContent = "OFFLINE"; return; }
+    countUp(value, b, signed);
+    chip.textContent = "SHKALA " + scale;
+  }
+
+  function drawTicks() {
+    var g = $("ticks"), ns = "http://www.w3.org/2000/svg";
+    for (var i = 0; i < 60; i++) {
+      var a = (i / 60) * 2 * Math.PI - Math.PI / 2, major = i % 5 === 0;
+      var r1 = major ? 91 : 93, r2 = 97;
+      var line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", (100 + r1 * Math.cos(a)).toFixed(2)); line.setAttribute("y1", (100 + r1 * Math.sin(a)).toFixed(2));
+      line.setAttribute("x2", (100 + r2 * Math.cos(a)).toFixed(2)); line.setAttribute("y2", (100 + r2 * Math.sin(a)).toFixed(2));
+      line.setAttribute("class", major ? "tick major" : "tick");
+      g.appendChild(line);
+    }
+    var arc = $("arc");
+    arc.setAttribute("stroke-dasharray", ARC_LEN.toFixed(1));
+    arc.style.strokeDashoffset = ARC_LEN.toFixed(1);
+  }
+
+  function renderKpis(t) {
     var req = t.requirement || { focus: 0, ml: 0 };
-    var pct = req.focus ? Math.min(100, Math.round(100 * t.focus_mins / req.focus)) : 0;
-    $("req-text").textContent = t.focus_mins + "/" + req.focus + " daq" +
-      (req.ml ? " · ML " + (t.goal_mins["ML & Career"] || 0) + "/" + req.ml : "") +
-      " · chalg'ish ≤30 (" + t.distract_mins + ")";
-    $("req-bar").style.width = pct + "%";
+    countUp($("k-focus"), num(t.focus_mins));
+    $("k-focus-s").textContent = "norma " + num(req.focus) + (req.ml ? " · ML≥" + num(req.ml) : "");
+    var walk = num(t.commute_walking_mins), bus = num(t.commute_bus_mins);
+    countUp($("k-road"), walk + bus);
+    $("k-road-s").textContent = "🚶 " + walk + " · 🚌 " + bus;
+    var dist = num(t.distract_mins), limit = num(t.max_distract_mins) || 30;
+    countUp($("k-distract"), dist);
+    $("k-distract-s").textContent = "limit " + limit;
+    $("k-distract-box").className = "kpi " + (dist > limit ? "bad" : "okv");
+  }
 
-    $("k-focus").textContent = t.focus_mins;
-    $("k-distract").textContent = t.distract_mins;
-    $("k-walk").textContent = t.commute_walking_mins;
-    $("k-bus").textContent = t.commute_bus_mins;
-
-    var box = $("tasks"); box.innerHTML = "";
-    var tasks = (t.tasks || []).slice().sort(function (a, b) {
-      return (b.is_priority - a.is_priority) || ((a.status === "Done") - (b.status === "Done"));
+  function renderMissions(tasks) {
+    var box = $("missions");
+    box.textContent = "";
+    var open = tasks.filter(function (t) { return t.status !== "Done"; }).length;
+    $("mission-count").textContent = (tasks.length - open) + "/" + tasks.length;
+    if (!tasks.length) { box.appendChild(el("div", "empty-state", "Bugun missiya yo'q — botga ovozli xabar yuboring.")); return; }
+    var sorted = tasks.slice().sort(function (a, b) {
+      var ad = a.status === "Done", bd = b.status === "Done";
+      if (ad !== bd) return ad ? 1 : -1;
+      return (b.is_priority ? 1 : 0) - (a.is_priority ? 1 : 0);
     });
-    if (!tasks.length) { box.appendChild(el("div", "empty", "Bugun vazifa yo'q")); return; }
-    tasks.forEach(function (task) {
-      var row = el("div", "task");
-      if (task.is_priority) row.appendChild(el("span", "prio", "[!]"));
-      var name = el("div", "name" + (task.status === "Done" ? " done" : ""), task.name);
-      row.appendChild(name);
-      row.appendChild(el("span", "muted", task.mins + "d"));
-      if (task.is_priority && task.status !== "Done") {
-        var btn = el("button", "done-btn", "✅ Bajarildi");
-        btn.addEventListener("click", function () { completeTask(task, btn); });
+    sorted.forEach(function (t) {
+      var done = t.status === "Done";
+      var row = el("div", "mission" + (done ? " done" : ""));
+      row.appendChild(t.is_priority ? el("span", "badge", "[!]") : el("span", "dot"));
+      var body = el("div", "body");
+      body.appendChild(el("div", "name", t.name));
+      body.appendChild(el("div", "meta", "⏱ " + num(t.mins) + " daq · " + (done ? "bajarildi" : t.status || "kutilmoqda")));
+      row.appendChild(body);
+      if (done) {
+        row.appendChild(el("span", "done-mark", "✅"));
+      } else {
+        var btn = el("button", "done-btn", "✓ Bajarildi");
+        btn.type = "button";
+        btn.addEventListener("click", function () { completeTask(t, row, btn); });
         row.appendChild(btn);
-      } else if (task.status === "Done") {
-        row.appendChild(el("span", "", "✅"));
       }
       box.appendChild(row);
     });
   }
 
-  function confirmAsk(text, cb) {
-    if (tg && tg.initData && tg.showConfirm) { tg.showConfirm(text, cb); } else { cb(window.confirm(text)); }
-  }
-
-  function completeTask(task, btn) {
-    confirmAsk("«" + task.name + "» bajarildimi?", function (ok) {
-      if (!ok) return;
-      btn.disabled = true; btn.textContent = "…";
-      api("/api/tasks/" + encodeURIComponent(task.id) + "/complete", { method: "POST" })
-        .then(function (d) { haptic("success"); setData(d); })
-        .catch(function (e) { haptic("error"); showError(e.message); btn.disabled = false; btn.textContent = "✅ Bajarildi"; });
+  function completeTask(task, row, btn) {
+    if (btn.disabled) return;
+    haptic("medium");
+    btn.disabled = true;
+    btn.textContent = "…";
+    row.classList.add("done"); // optimistic: the UI reacts at once, Notion catches up
+    api("api/tasks/" + encodeURIComponent(task.id) + "/complete", { method: "POST" }).then(function (res) {
+      haptic("success");
+      toast("✓ Missiya bajarildi: " + task.name);
+      if (res && res.today) applyData(res); else load();
+    }).catch(function (err) {
+      haptic("error");
+      row.classList.remove("done");
+      btn.disabled = false;
+      btn.textContent = "✓ Bajarildi";
+      toast(err.message === "AUTH" ? "Kirish rad etildi" : "Notion yangilanmadi — qayta urinib ko'ring", true);
     });
   }
 
-  // ---------------------------------------------------------------- Maqsadlar
-  function renderGoals() {
-    var box = $("goal-bars"); box.innerHTML = "";
-    var colors = {}; GOALS.forEach(function (g) { colors[g.name] = g.color; });
-    data.weekly_goals.forEach(function (g) {
+  function renderDonut(t) {
+    var focus = num(t.focus_mins), road = num(t.commute_walking_mins) + num(t.commute_bus_mins), dist = num(t.distract_mins);
+    var parts = [
+      { label: "Fokus", value: focus, color: "#00f5d4" },
+      { label: "Yo'l vaqti", value: road, color: COMMUTE_COLOR },
+      { label: "Chalg'ish", value: dist, color: DISTRACT_COLOR }
+    ];
+    var total = focus + road + dist;
+    countUp($("donut-total"), total);
+    var legend = $("donut-legend");
+    legend.textContent = "";
+    parts.forEach(function (p) {
+      var item = el("span");
+      var sw = el("i"); sw.style.background = p.color; sw.style.boxShadow = "0 0 8px " + hexA(p.color, 0.6);
+      item.appendChild(sw);
+      item.appendChild(document.createTextNode(p.label + " " + p.value + " daq"));
+      legend.appendChild(item);
+    });
+    var empty = total === 0;
+    upsertChart("donut", "donut", {
+      type: "doughnut",
+      data: {
+        labels: empty ? ["Ma'lumot yo'q"] : parts.map(function (p) { return p.label; }),
+        datasets: [{
+          data: empty ? [1] : parts.map(function (p) { return p.value; }),
+          // One scriptable function (Chart.js does not evaluate an array of functions per slice).
+          backgroundColor: empty ? "rgba(148,163,184,0.15)" : function (ctx) {
+            var color = parts[ctx.dataIndex].color, area = ctx.chart.chartArea;
+            if (!area) return color;
+            var g = ctx.chart.ctx.createLinearGradient(area.left, area.top, area.right, area.bottom);
+            g.addColorStop(0, hexA(color, 1)); g.addColorStop(1, hexA(color, 0.55));
+            return g;
+          },
+          borderColor: "#07090f", borderWidth: 3, hoverOffset: 6
+        }]
+      },
+      options: { maintainAspectRatio: false, cutout: "72%", plugins: { legend: { display: false }, tooltip: { enabled: !empty } } }
+    });
+  }
+
+  function renderHome(d) {
+    var t = d.today || {};
+    renderStatus(d);
+    renderReactor(d.balance);
+    renderKpis(t);
+    renderMissions(t.tasks || []);
+    renderDonut(t);
+  }
+
+  // ------------------------------------------------------------------ TAB 2: Maqsadlar (Top-5 Arsenal)
+  function renderGoals(d) {
+    var box = $("goal-list"), today = (d.today && d.today.goal_mins) || {};
+    box.textContent = "";
+    var weekly = d.weekly_goals || [];
+    GOALS.forEach(function (meta) {
+      var g = weekly.filter(function (w) { return w.goal === meta.goal; })[0] || { actual: 0, target: 0 };
+      var actual = num(g.actual), target = num(g.target);
+      var pct = target ? (100 * actual) / target : 0;
       var wrap = el("div", "goal");
-      var row = el("div", "row");
-      var pct = g.target ? 100 * g.actual / g.target : 0;
-      row.appendChild(el("span", "", g.goal));
-      row.appendChild(el("span", "muted", g.actual + " / " + g.target + " daq · " + Math.round(pct) + "%"));
-      var bar = el("div", "bar"); var fill = el("i");
-      fill.style.width = Math.min(100, pct) + "%"; fill.style.background = colors[g.goal] || "var(--accent)";
-      bar.appendChild(fill); wrap.appendChild(row); wrap.appendChild(bar); box.appendChild(wrap);
+      var head = el("div", "goal-head");
+      var ico = el("div", "goal-ico", meta.icon);
+      ico.style.borderColor = hexA(meta.color, 0.45); ico.style.boxShadow = "0 0 14px " + hexA(meta.color, 0.25);
+      head.appendChild(ico);
+      var mid = el("div");
+      mid.appendChild(el("div", "goal-name", meta.goal));
+      var badge = el("span", "lock-badge", "🔒 " + (g.badge || meta.badge));
+      badge.style.color = meta.color; badge.style.borderColor = hexA(meta.color, 0.4); badge.style.background = hexA(meta.color, 0.08);
+      mid.appendChild(badge);
+      head.appendChild(mid);
+      var nums = el("div", "goal-nums");
+      nums.appendChild(el("b", "", actual + " / " + target));
+      nums.appendChild(el("div", "", "daq · " + Math.round(pct) + "%"));
+      head.appendChild(nums);
+      wrap.appendChild(head);
+      var bar = el("div", "bar"), fill = el("i");
+      fill.style.background = "linear-gradient(90deg," + hexA(meta.color, 0.55) + "," + meta.color + ")";
+      fill.style.boxShadow = "0 0 12px " + hexA(meta.color, 0.7);
+      bar.appendChild(fill);
+      wrap.appendChild(bar);
+      requestAnimationFrame(function () { fill.style.width = Math.min(100, pct).toFixed(1) + "%"; });
+      var foot = el("div", "goal-foot");
+      foot.appendChild(el("span", "", "Bugun: " + num(today[meta.goal]) + " daq"));
+      foot.appendChild(pct >= 100 ? el("span", "win", "✅ HAFTALIK REJA BAJARILDI")
+        : el("span", "", "qoldi " + Math.max(0, target - actual) + " daq"));
+      wrap.appendChild(foot);
+      box.appendChild(wrap);
     });
-    var apps = data.top_apps || [];
-    chart("apps", {
+
+    var t = d.today || {}, used = num(t.notion_utility_mins), cap = num(t.notion_utility_cap) || 10;
+    $("notion-line").textContent = "bugun " + used + " / " + cap + " daq · mukofotsiz" + (used >= cap ? " · limit tugadi → chalg'ish" : "");
+    requestAnimationFrame(function () { $("notion-bar").style.width = Math.min(100, (100 * used) / cap) + "%"; });
+
+    var apps = (d.top_apps || []).slice(0, 8);
+    $("apps-empty").style.display = apps.length ? "none" : "block";
+    $("apps-chart").parentNode.style.display = apps.length ? "block" : "none";
+    if (!apps.length) return;
+    upsertChart("apps", "apps-chart", {
       type: "bar",
-      data: { labels: apps.map(function (a) { return a.app; }),
+      data: {
+        labels: apps.map(function (a) { return a.app.length > 18 ? a.app.slice(0, 17) + "…" : a.app; }),
         datasets: [
-          { label: "Fokus", data: apps.map(function (a) { return a.focus_mins; }), backgroundColor: "#7c5cff", borderRadius: 6, stack: "s" },
-          { label: "Chalg'ish", data: apps.map(function (a) { return a.distract_mins; }), backgroundColor: COLOR_DISTRACT, borderRadius: 6, stack: "s" }
-        ] },
-      options: { indexAxis: "y", maintainAspectRatio: false,
-        scales: { x: { stacked: true, title: { display: true, text: "daqiqa" } }, y: { stacked: true, grid: { display: false } } },
-        plugins: { legend: { position: "bottom" } } }
+          { label: "Fokus", data: apps.map(function (a) { return num(a.focus_mins); }), backgroundColor: hGradient("#00f5d4"), borderRadius: 6, stack: "s" },
+          { label: "Notion", data: apps.map(function (a) { return num(a.utility_mins); }), backgroundColor: hGradient(NOTION_COLOR), borderRadius: 6, stack: "s" },
+          { label: "Chalg'ish", data: apps.map(function (a) { return num(a.distract_mins); }), backgroundColor: hGradient(DISTRACT_COLOR), borderRadius: 6, stack: "s" }
+        ]
+      },
+      options: {
+        indexAxis: "y", maintainAspectRatio: false,
+        scales: { x: { stacked: true, beginAtZero: true, title: { display: true, text: "daqiqa" } },
+                  y: { stacked: true, grid: { display: false }, ticks: { font: { family: "'JetBrains Mono', monospace" } } } },
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true } } }
+      }
     });
   }
 
-  // ---------------------------------------------------------------- Dinamika
-  function renderTrend() {
-    var rows = data.history_30d.slice(-trendDays);
-    var series = GOALS.map(function (g) { return { label: g.name, key: g.key, color: g.color }; })
-      .concat([{ label: "Yo'l", key: "commute", color: COLOR_COMMUTE }, { label: "Chalg'ish", key: "distract", color: COLOR_DISTRACT }]);
-    chart("trend", {
+  // ------------------------------------------------------------------ TAB 3: Dinamika
+  function renderTrend(d) {
+    var hist = (d.history_30d || []).slice(-state.range);
+    var short = state.range === 7;
+    var totalFocus = 0, totalDist = 0, walk = 0, bus = 0;
+    hist.forEach(function (h) {
+      GOALS.forEach(function (g) { totalFocus += num(h[g.key]); });
+      totalDist += num(h.distract);
+      walk += num(h.walking); bus += num(h.bus);
+    });
+    countUp($("t-total"), totalFocus);
+    countUp($("t-avg"), hist.length ? Math.round(totalFocus / hist.length) : 0);
+    countUp($("t-distract"), totalDist);
+    countUp($("c-walk"), walk);
+    countUp($("c-bus"), bus);
+    var road = walk + bus;
+    $("commute-range").textContent = state.range + " KUN";
+    $("c-walk-bar").style.width = road ? (100 * walk) / road + "%" : "0%";
+    $("c-bus-bar").style.width = road ? (100 * bus) / road + "%" : "0%";
+    $("c-note").textContent = road
+      ? "Jami " + road + " daq yo'lda · kuniga o'rtacha " + Math.round(road / Math.max(1, hist.length)) + " daq. Avtobusda Quizlet!"
+      : "Yo'l ma'lumoti hali yo'q (telefon klienti commute yuborganda paydo bo'ladi).";
+
+    var datasets = GOALS.map(function (g) {
+      return { label: g.goal, data: hist.map(function (h) { return num(h[g.key]); }), backgroundColor: vGradient(g.color), stack: "s", borderRadius: 3 };
+    });
+    datasets.push({ label: "Yo'l (Commute)", data: hist.map(function (h) { return num(h.commute); }), backgroundColor: vGradient(COMMUTE_COLOR), stack: "s", borderRadius: 3 });
+    datasets.push({ label: "Chalg'ish", data: hist.map(function (h) { return num(h.distract); }), backgroundColor: vGradient(DISTRACT_COLOR), stack: "s", borderRadius: 3 });
+    upsertChart("trend", "trend-chart", {
       type: "bar",
-      data: { labels: rows.map(function (r) { return r.date.slice(5); }),
-        datasets: series.map(function (s) {
-          return { label: s.label, data: rows.map(function (r) { return r[s.key] || 0; }), backgroundColor: s.color, stack: "d", borderRadius: 3 };
-        }) },
-      options: { maintainAspectRatio: false,
-        scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, title: { display: true, text: "daqiqa" } } },
-        plugins: { legend: { position: "bottom", labels: { boxWidth: 10 } } } }
+      data: { labels: hist.map(function (h) { return dayLabel(h.date, short); }), datasets: datasets },
+      options: {
+        maintainAspectRatio: false,
+        scales: { x: { stacked: true, grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 6 } },
+                  y: { stacked: true, beginAtZero: true, title: { display: true, text: "daqiqa" } } },
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 9, boxHeight: 9, usePointStyle: true, padding: 10 } },
+                   tooltip: { mode: "index", intersect: false } }
+      }
     });
   }
 
-  // ---------------------------------------------------------------- Strek
-  function renderStreak() {
-    var s = data.streak;
-    $("s-current").textContent = s.current_streak;
-    $("s-best").textContent = s.best_streak;
-    var sh = $("shields"); sh.innerHTML = "";
-    for (var i = 0; i < (s.max_freeze_shields || 2); i++) sh.appendChild(el("span", i < s.freeze_shields ? "" : "off", "🛡"));
-
-    var heat = $("heat"); heat.innerHTML = "";
-    var days = s.heatmap_90d;
-    if (!days.length) return;
-    // Align columns to weeks starting on Monday.
-    var first = new Date(days[0].date + "T00:00:00");
-    var pad = (first.getDay() + 6) % 7;
-    for (var p = 0; p < pad; p++) { var blank = el("i"); blank.style.visibility = "hidden"; heat.appendChild(blank); }
-    var labels = { perfect: "a'lo", ok: "bajarildi", freeze: "qalqon", missed: "o'tkazildi", empty: "ma'lumot yo'q" };
-    days.forEach(function (d, idx) {
-      var cell = el("i", d.status + (idx === days.length - 1 ? " today" : ""));
-      cell.title = d.date + " · " + (labels[d.status] || d.status) + " · " + d.focus_mins + " daq";
-      heat.appendChild(cell);
-    });
-    heat.scrollLeft = heat.scrollWidth;
+  // ------------------------------------------------------------------ TAB 4: Strek
+  function ruleRow(ok, known, title, detail) {
+    var row = el("div", "rule");
+    row.appendChild(el("div", "tick " + (!known ? "unk" : ok ? "ok" : "no"), !known ? "?" : ok ? "✓" : "✗"));
+    var body = el("div");
+    body.appendChild(el("b", "", title));
+    body.appendChild(el("small", "", detail));
+    row.appendChild(body);
+    return row;
   }
 
+  function renderStreak(d) {
+    var s = d.streak || {}, t = d.today || {};
+    var cur = num(s.current_streak), maxShields = num(s.max_freeze_shields) || 2, shields = num(s.freeze_shields);
+    countUp($("streak-cur"), cur);
+    countUp($("streak-best"), num(s.best_streak));
+    $("flame").className = "flame" + (cur > 0 ? "" : " cold");
+    var sh = $("shields");
+    sh.textContent = "";
+    for (var i = 0; i < maxShields; i++) sh.appendChild(el("span", i < shields ? "" : "off", "🛡️"));
+    $("shield-count").textContent = shields + "/" + maxShields + (shields ? " faol" : " — 7 kunlik strek bilan oling");
+
+    var r = t.streak_rules || {};
+    var p = r.priority || { done: 0, total: 0, ok: true, known: false };
+    var f = r.focus || { actual: num(t.focus_mins), required: 0, ml_actual: 0, ml_required: 0, ok: false };
+    var x = r.distraction || { actual: num(t.distract_mins), limit: 30, ok: true };
+    var known = p.known !== false;
+    var rules = $("rules");
+    rules.textContent = "";
+    rules.appendChild(ruleRow(p.ok, known, "[!] vazifalar 100%",
+      !known ? "Notion javob bermadi" : p.total ? p.done + "/" + p.total + " bajarildi" : "bugun [!] vazifa yo'q — shart bajarilgan"));
+    rules.appendChild(ruleRow(f.ok, true, "Kunlik fokus normasi",
+      f.actual + "/" + f.required + " daq" + (f.ml_required ? " · ML " + f.ml_actual + "/" + f.ml_required : "")));
+    rules.appendChild(ruleRow(x.ok, true, "Chalg'ish ≤ " + x.limit + " daq", x.actual + " daq bugun"));
+    var all = p.ok && f.ok && x.ok && known;
+    var verdict = $("verdict");
+    verdict.textContent = all ? "⚔️ Bugungi shartlar bajarildi — strek +1 yo'lda."
+      : shields ? "⚠️ Hali to'liq emas. 22:15 gacha ulguring — aks holda qalqon sarflanadi."
+      : "⚠️ Hali to'liq emas. 22:15 gacha ulguring — aks holda strek 0 ga tushadi.";
+    verdict.style.color = all ? "#6ee7b7" : "#fcd34d";
+
+    renderHeatmap(s.heatmap_90d || [], t.date);
+  }
+
+  function describeDay(cell) {
+    return dayLabel(cell.date) + " (" + WEEKDAYS[parseDay(cell.date).getDay()] + ") · " + (HEAT[cell.status] || cell.status) +
+      " · fokus " + num(cell.focus_mins) + " daq" + (cell.distract_mins !== undefined ? " · chalg'ish " + num(cell.distract_mins) + " daq" : "");
+  }
+
+  function renderHeatmap(days, today) {
+    var heat = $("heat");
+    heat.textContent = "";
+    if (days.length) {
+      var lead = (parseDay(days[0].date).getDay() + 6) % 7; // Monday-aligned columns
+      for (var i = 0; i < lead; i++) heat.appendChild(el("span", "c pad"));
+    }
+    days.forEach(function (cell) {
+      var c = el("button", "c " + cell.status + (cell.date === today ? " today" : "") + (cell.date === state.selectedDay ? " sel" : ""));
+      c.type = "button";
+      c.setAttribute("aria-label", describeDay(cell));
+      c.addEventListener("click", function () {
+        haptic("light");
+        state.selectedDay = cell.date;
+        Array.prototype.forEach.call(heat.querySelectorAll(".sel"), function (n) { n.classList.remove("sel"); });
+        c.classList.add("sel");
+        $("inspect").textContent = describeDay(cell);
+      });
+      heat.appendChild(c);
+    });
+    var wrap = heat.parentNode;
+    wrap.scrollLeft = wrap.scrollWidth;
+    var legend = $("heat-legend");
+    if (!legend.childNodes.length) {
+      Object.keys(HEAT).forEach(function (k) {
+        var item = el("span"), sw = el("i");
+        sw.style.background = HEAT_COLORS[k];
+        item.appendChild(sw);
+        item.appendChild(document.createTextNode(HEAT[k]));
+        legend.appendChild(item);
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ tabs + data flow
   var RENDER = { home: renderHome, goals: renderGoals, trend: renderTrend, streak: renderStreak };
 
-  function setData(d) {
-    data = d;
-    $("loading").hidden = true;
-    $("updated").textContent = "Yangilandi: " + d.generated_at + (d.errors && d.errors.length ? " · Notion qisman" : "");
-    Object.keys(RENDER).forEach(function (k) { dirty[k] = true; });
-    renderTab(current);
+  function renderActive() {
+    if (!state.data || !state.dirty[state.tab]) return;
+    state.dirty[state.tab] = false;
+    try { RENDER[state.tab](state.data); } catch (e) { console.error(e); showError("Panelni chizishda xato: " + e.message); }
   }
 
-  function renderTab(name) {
-    if (!data || !dirty[name]) return;
-    dirty[name] = false;
-    RENDER[name]();
+  function applyData(d) {
+    state.data = d;
+    Object.keys(RENDER).forEach(function (k) { state.dirty[k] = true; });
+    unskel();
+    hideError();
+    var partial = $("partial");
+    if (d.errors && d.errors.length) {
+      partial.textContent = "⚠️ Notion qisman javob berdi — ba'zi ma'lumotlar eskirgan bo'lishi mumkin.";
+      partial.classList.add("show");
+    } else if (chartReady()) {
+      partial.classList.remove("show");
+    }
+    $("synced").textContent = "SINX: " + (d.generated_at || new Date().toLocaleTimeString());
+    renderActive();
   }
 
-  function load() {
-    if (!secret) { $("loading").hidden = true; showError("Kalit topilmadi. Telegram'da /app buyrug'i orqali oching."); return; }
-    $("refresh").disabled = true;
-    api("/api/dashboard")
-      .then(function (d) { showError(""); setData(d); })
-      .catch(function (e) { $("loading").hidden = true; showError(e.message); })
-      .then(function () { $("refresh").disabled = false; });
+  function load(manual) {
+    if (state.busy) return;
+    if (!secret) {
+      showError("🔑 Kirish kaliti topilmadi. Telegram botda /app buyrug'ini bosib panelni qayta oching.");
+      return;
+    }
+    state.busy = true;
+    $("refresh").classList.add("spin");
+    if (manual) haptic("medium");
+    api("api/dashboard").then(function (d) {
+      applyData(d);
+      if (manual) toast("🔄 Yangilandi");
+    }).catch(function (err) {
+      haptic("error");
+      showError(err.message === "AUTH"
+        ? "🔒 Kirish rad etildi: kalit noto'g'ri. Botda /app ni qayta bosing."
+        : "📡 Server bilan aloqa yo'q (" + err.message + "). Internet yoki serverni tekshiring.");
+    }).then(function () {
+      state.busy = false;
+      $("refresh").classList.remove("spin");
+    });
   }
 
-  $("nav").addEventListener("click", function (ev) {
-    var btn = ev.target.closest("button[data-tab]");
-    if (!btn) return;
-    current = btn.getAttribute("data-tab");
-    Array.prototype.forEach.call(document.querySelectorAll("nav button"), function (b) { b.classList.toggle("on", b === btn); });
-    Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (t) { t.classList.toggle("active", t.id === "tab-" + current); });
-    renderTab(current);
-    window.scrollTo(0, 0);
+  function switchTab(name) {
+    if (!RENDER[name] || name === state.tab) return;
+    haptic("select");
+    state.tab = name;
+    Array.prototype.forEach.call(document.querySelectorAll("#nav button"), function (b) {
+      b.classList.toggle("active", b.dataset.tab === name);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (s) {
+      s.classList.toggle("active", s.id === "tab-" + name);
+    });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    renderActive();
+    Object.keys(state.charts).forEach(function (k) { state.charts[k].resize(); });
+  }
+
+  $("nav").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (b) switchTab(b.dataset.tab);
   });
-  $("range").addEventListener("click", function (ev) {
-    var btn = ev.target.closest("button[data-days]");
-    if (!btn) return;
-    trendDays = parseInt(btn.getAttribute("data-days"), 10);
-    Array.prototype.forEach.call(this.querySelectorAll("button"), function (b) { b.classList.toggle("on", b === btn); });
-    dirty.trend = true; renderTab("trend");
+  $("range").addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (!b) return;
+    var r = Number(b.dataset.range);
+    if (r === state.range) return;
+    haptic("select");
+    state.range = r;
+    Array.prototype.forEach.call(this.querySelectorAll("button"), function (x) { x.classList.toggle("active", x === b); });
+    if (state.data) renderTrend(state.data);
   });
-  $("refresh").addEventListener("click", load);
+  $("refresh").addEventListener("click", function () { load(true); });
+  $("retry").addEventListener("click", function () { load(true); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) load(); });
   setInterval(function () { if (!document.hidden) load(); }, 60000);
+
+  drawTicks();
+  if (!chartReady()) {
+    $("partial").textContent = "⚠️ Grafik kutubxonasi yuklanmadi — raqamlar ko'rsatiladi, grafiklar yo'q.";
+    $("partial").classList.add("show");
+  }
   load();
 })();
 </script>

@@ -27,7 +27,7 @@ DB_TOKENS = os.getenv("DB_TOKENS_ID")
 log = logging.getLogger(__name__)
 
 TELEMETRY_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "telemetry.db")
-VALID_CATEGORIES = ("distraction", "focus", "commute")
+VALID_CATEGORIES = ("distraction", "focus", "commute", "utility")
 
 # The "token day" rolls over at 06:00 Tashkent (the same moment the daily debt reset runs),
 # so late-night activity is booked to the day that is about to be reset.
@@ -256,42 +256,63 @@ async def deactivate_negative_tokens() -> tuple[int, int]:
 
 # --------------------------------------------------------------------------- activity telemetry (SQLite)
 
-GOALS = ("ML & Career", "Arab Tili", "Universitet", "Texnik Ingliz tili", "Tizim boshqaruvi")
+# The user's real Top-5 goals, in priority order. Nothing else is ever a goal.
+GOAL_ML = "ML & Career"
+GOAL_IBODAT = "Ibodat va Intizom"
+GOAL_ARAB = "Arab Tili"
+GOAL_UNI = "Universitet (80/20)"
+GOAL_ENG = "Texnik Ingliz tili"
+GOALS = (GOAL_ML, GOAL_IBODAT, GOAL_ARAB, GOAL_UNI, GOAL_ENG)
 GOAL_KEYS = {
-    "ML & Career": "ml",
-    "Arab Tili": "arab",
-    "Universitet": "uni",
-    "Texnik Ingliz tili": "eng",
-    "Tizim boshqaruvi": "admin",
+    GOAL_ML: "ml",
+    GOAL_IBODAT: "ibodat",
+    GOAL_ARAB: "arab",
+    GOAL_UNI: "uni",
+    GOAL_ENG: "eng",
 }
 WEEKLY_TARGETS = {
-    "ML & Career": 480,
-    "Arab Tili": 540,
-    "Universitet": 180,
-    "Texnik Ingliz tili": 180,
-    "Tizim boshqaruvi": 70,
+    GOAL_ML: 480,
+    GOAL_IBODAT: 210,
+    GOAL_ARAB: 540,
+    GOAL_UNI: 180,
+    GOAL_ENG: 180,
 }
-ADMIN_GOAL = "Tizim boshqaruvi"
-ADMIN_DAILY_CAP = 10
+# The single locked app (or app family) of each goal, shown on the dashboard.
+GOAL_BADGES = {
+    GOAL_ML: "VS Code",
+    GOAL_IBODAT: "Al Quran + Rutina",
+    GOAL_ARAB: "Quizlet",
+    GOAL_UNI: "PDP / LMS",
+    GOAL_ENG: "Ibrat / Docs",
+}
 UNAPPROVED = "Unapproved"
 COMMUTE_BUS = "Commute-Bus"
 COMMUTE_WALKING = "Commute-Walking"
+# Notion is a system utility, NOT a goal: up to 10 min/day, zero reward, then a distraction.
+NOTION_UTILITY = "Notion-Utility"
+NOTION_DAILY_CAP = 10
+# Offline routines checked off in Telegram credit Ibodat va Intizom (device "routine" is internal only).
+ROUTINE_DEVICE = "routine"
+ROUTINE_CREDIT_MINUTES = 15
+CREDITED_ROUTINES = {"m": "Ertalabki rutina (06:00, 20 otjimaniya)", "q": "Shomdan keyingi Qur'on"}
 
 # Strict 1-Goal-1-App: only these apps / window titles ever count as focus, each for exactly one goal.
 GOAL_RULES = (
-    ("ML & Career", ("code.exe", "pycharm64.exe", "cursor.exe", "jupyter", "colab", "localhost:5600")),
-    ("Arab Tili", ("quizlet", "al quran")),
-    ("Universitet", ("pdp", "lms", "hemis")),
-    ("Texnik Ingliz tili", ("ibrat", "scikit-learn", "docs.python", "pytorch", "arxiv", "huggingface")),
-    ("Tizim boshqaruvi", ("notion",)),
+    (GOAL_ML, ("code.exe", "pycharm64.exe", "cursor.exe", "jupyter", "colab", "localhost:5600")),
+    (GOAL_IBODAT, ("al quran", "quran")),
+    (GOAL_ARAB, ("quizlet",)),
+    (GOAL_UNI, ("pdp", "lms", "hemis")),
+    (GOAL_ENG, ("ibrat", "scikit-learn", "docs.python", "pytorch", "arxiv", "huggingface")),
 )
 # A keyword must not be glued to other letters/digits ("lms" must not match "films").
-_GOAL_PATTERNS = [
-    (goal, [re.compile(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(k)) for k in keywords])
-    for goal, keywords in GOAL_RULES
-]
+def _keyword_pattern(keyword: str) -> re.Pattern:
+    return re.compile(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(keyword))
 
-BUS_NUDGE_TEXT = "🚌 Avtobusdasiz — bugungi 15 ta yangi arabcha so'zni Quizlet'da takrorlab keting!"
+
+_GOAL_PATTERNS = [(goal, [_keyword_pattern(k) for k in keywords]) for goal, keywords in GOAL_RULES]
+_NOTION_PATTERN = _keyword_pattern("notion")  # notion.exe, notion.so, "... - Notion"
+
+BUS_NUDGE_TEXT = "🚌 Avtobusdasiz — bugungi 15 ta yangi arabcha so'zni Quizlet'da takrorlang!"
 BUS_NUDGE_MINUTES = 10
 BUS_NUDGE_WINDOW = timedelta(minutes=30)
 BUS_NUDGE_COOLDOWN = timedelta(hours=2)
@@ -337,10 +358,10 @@ _STREAK_COLUMNS = {
     "qualified": "INTEGER",
     "used_freeze": "INTEGER",
     "ml_mins": "INTEGER",
+    "ibodat_mins": "INTEGER",
     "arab_mins": "INTEGER",
     "uni_mins": "INTEGER",
     "eng_mins": "INTEGER",
-    "admin_mins": "INTEGER",
     "commute_walking_mins": "INTEGER",
     "commute_bus_mins": "INTEGER",
     "distract_mins": "INTEGER",
@@ -369,6 +390,25 @@ def _migrate_legacy_telemetry(conn: sqlite3.Connection) -> None:
                 (ts, token_day(moment), device, app, category, goal, minutes, event_id),
             )
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('telemetry_migrated', '1')")
+
+
+def _migrate_goal_names(conn: sqlite3.Connection) -> None:
+    """Once: move rows stored under the old goal set onto the real Top-5 goals."""
+    if conn.execute("SELECT value FROM meta WHERE key = 'top5_goals_migrated'").fetchone():
+        return
+    conn.execute("UPDATE activity_logs SET goal_name = ? WHERE goal_name = 'Universitet'", (GOAL_UNI,))
+    # The retired "Tizim boshqaruvi" goal was Notion time: it is a zero-reward utility now.
+    conn.execute(
+        "UPDATE activity_logs SET category = 'utility', goal_name = ?"
+        " WHERE goal_name = 'Tizim boshqaruvi' AND category = 'focus'",
+        (NOTION_UTILITY,),
+    )
+    conn.execute(
+        "UPDATE activity_logs SET goal_name = ? WHERE goal_name = ? AND"
+        " (LOWER(COALESCE(app, '')) LIKE '%quran%' OR LOWER(COALESCE(window_title, '')) LIKE '%quran%')",
+        (GOAL_IBODAT, GOAL_ARAB),
+    )
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('top5_goals_migrated', '1')")
 
 
 def _ensure_db() -> None:
@@ -413,10 +453,10 @@ def _ensure_db() -> None:
                         qualified INTEGER,
                         used_freeze INTEGER,
                         ml_mins INTEGER,
+                        ibodat_mins INTEGER,
                         arab_mins INTEGER,
                         uni_mins INTEGER,
                         eng_mins INTEGER,
-                        admin_mins INTEGER,
                         commute_walking_mins INTEGER,
                         commute_bus_mins INTEGER,
                         distract_mins INTEGER
@@ -435,6 +475,7 @@ def _ensure_db() -> None:
                     """
                 )
                 _migrate_legacy_telemetry(conn)
+                _migrate_goal_names(conn)
         _db_ready = True
 
 
@@ -443,15 +484,19 @@ def _utc_stamp(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _goal_minutes(day: str, goal: str) -> int:
+def _goal_minutes(day: str, goal: str, category: str = "focus") -> int:
     _ensure_db()
     with closing(_connect()) as conn:
         row = conn.execute(
             "SELECT COALESCE(SUM(minutes), 0) FROM activity_logs"
-            " WHERE date_str = ? AND category = 'focus' AND goal_name = ?",
-            (day, goal),
+            " WHERE date_str = ? AND category = ? AND goal_name = ?",
+            (day, category, goal),
         ).fetchone()
     return int(row[0])
+
+
+def _notion_minutes(day: str) -> int:
+    return _goal_minutes(day, NOTION_UTILITY, "utility")
 
 
 def match_goals(app: str, title: str) -> list[str]:
@@ -463,6 +508,10 @@ def match_goals(app: str, title: str) -> list[str]:
     ]
 
 
+def is_notion(app: str, title: str) -> bool:
+    return bool(_NOTION_PATTERN.search((app or "").lower()) or _NOTION_PATTERN.search((title or "").lower()))
+
+
 def classify_activity(
     device: str,
     app: str,
@@ -470,27 +519,35 @@ def classify_activity(
     category: str,
     goal: str | None,
     mode: str | None,
-    admin_mins_today: int | None = None,
+    notion_mins_today: int | None = None,
 ) -> tuple[str, str]:
-    """Strict 1-Goal-1-App classification -> (category, goal_name).
+    """Strict 1-Goal-1-App classification -> (category, goal_name), mapped onto the real Top-5 goals.
 
-    commute keeps its own category. Everything else is decided by the app / window title alone:
-    an approved match is focus for exactly one goal, anything else is ("distraction", "Unapproved").
-    The client's `goal` only breaks a tie between several matching goals. Tizim boshqaruvi (Notion)
-    is capped at 10 minutes a day; beyond the cap it is a distraction.
+    * commute keeps its own category: ("commute", "Commute-Bus" | "Commute-Walking").
+    * a checked-off Telegram routine (internal device "routine") is Ibodat va Intizom.
+    * an approved app (code.exe, quizlet, ...) is focus for its goal, whatever the window title.
+    * Notion is a utility, not a goal: ("utility", "Notion-Utility") for 10 min/day, then a distraction.
+      It wins over title keywords, so a Notion page titled "pytorch notes" never becomes focus.
+    * an approved app/title is focus for exactly one goal; the client's `goal` only breaks ties.
+    * anything else is ("distraction", "Unapproved").
     """
     category = (category or "").strip().lower()
     if category == "commute":
         return ("commute", COMMUTE_BUS if (mode or "").strip().lower() == "bus" else COMMUTE_WALKING)
+    if (device or "").strip().lower() == ROUTINE_DEVICE:
+        return ("focus", GOAL_IBODAT)
+    by_app = match_goals(app, "")  # the app itself is approved (code.exe editing notion_service.py stays ML)
+    if by_app:
+        return ("focus", goal if goal in by_app else by_app[0])
+    if is_notion(app, title):
+        used = notion_mins_today if notion_mins_today is not None else _notion_minutes(token_day())
+        if used >= NOTION_DAILY_CAP:
+            return ("distraction", UNAPPROVED)
+        return ("utility", NOTION_UTILITY)
     matched = match_goals(app, title)
     if not matched:
         return ("distraction", UNAPPROVED)
-    chosen = goal if goal in matched else matched[0]
-    if chosen == ADMIN_GOAL:
-        used = admin_mins_today if admin_mins_today is not None else _goal_minutes(token_day(), ADMIN_GOAL)
-        if used >= ADMIN_DAILY_CAP:
-            return ("distraction", UNAPPROVED)
-    return ("focus", chosen)
+    return ("focus", goal if goal in matched else matched[0])
 
 
 def _insert_activity(rows: list[tuple]) -> bool:
@@ -670,6 +727,7 @@ async def log_telemetry_event(
     """Classify (1-Goal-1-App), store in activity_logs and apply token effects.
 
     focus: every full 15 focus minutes of the day earns +5 reward minutes.
+    utility (Notion): stored for analytics only, zero reward; past 10 min/day it is a distraction.
     distraction: deducted at once via one consolidated "Auto-Distraction (PC/Phone)" row per day.
     commute: never touches tokens; bus time can trigger a Quizlet nudge (at most once per 2 hours).
     A repeated event_id is stored once and never counted twice.
@@ -680,22 +738,22 @@ async def log_telemetry_event(
     category = str(category).strip().lower()
     minutes = int(minutes)
     if category not in VALID_CATEGORIES or minutes < 1:
-        raise ValueError("category must be focus|distraction|commute and minutes >= 1")
+        raise ValueError("category must be focus|distraction|commute|utility and minutes >= 1")
 
     now = datetime.now(TZ)
     day = token_day(now)
     async with _telemetry_lock():
         before_distraction, _ = await asyncio.to_thread(_day_totals, day)
-        admin_today = await asyncio.to_thread(_goal_minutes, day, ADMIN_GOAL)
+        notion_today = await asyncio.to_thread(_notion_minutes, day)
         final_category, goal_name = classify_activity(
-            device, app, title, category, goal, mode, admin_mins_today=admin_today
+            device, app, title, category, goal, mode, notion_mins_today=notion_today
         )
 
         parts = [(final_category, goal_name, minutes)]
-        if final_category == "focus" and goal_name == ADMIN_GOAL:
-            allowed = max(0, ADMIN_DAILY_CAP - admin_today)
+        if final_category == "utility":
+            allowed = max(0, NOTION_DAILY_CAP - notion_today)
             if minutes > allowed:  # split at the daily cap: the rest of the chunk is a distraction
-                parts = [("focus", ADMIN_GOAL, allowed), ("distraction", UNAPPROVED, minutes - allowed)]
+                parts = [("utility", NOTION_UTILITY, allowed), ("distraction", UNAPPROVED, minutes - allowed)]
         stamp = _utc_stamp(now)
         rows = [
             (stamp, day, device, app, title[:300], cat, name, mins,
@@ -719,6 +777,7 @@ async def log_telemetry_event(
         "reward": effects["reward"],
         "distraction_total": effects["distraction_total"],
         "focus_total": effects["focus_total"],
+        "notion_utility_total": notion_today + sum(r[7] for r in rows if r[5] == "utility") if inserted else notion_today,
         "commute_walking_total": commute["walking"],
         "commute_bus_total": commute["bus"],
         "bus_nudge": bus_nudge,
@@ -732,6 +791,21 @@ async def get_recent_focus_minutes(hours: int = 2, device: str | None = None) ->
     """Total `focus` minutes recorded in the last `hours` (optionally for one device)."""
     since = _utc_stamp(datetime.now(timezone.utc) - timedelta(hours=hours))
     return await asyncio.to_thread(_sum_focus, since, device)
+
+
+async def credit_routine_checklist(routine_id: str) -> dict[str, Any] | None:
+    """+15 min Ibodat va Intizom when a morning / post-Shom Qur'an checklist is fully checked off.
+
+    Credited once per routine per token day (the event_id dedupes re-checks). Returns None for routines
+    that are not Ibodat (e.g. the night bag-packing checklist).
+    """
+    label = CREDITED_ROUTINES.get(routine_id)
+    if label is None:
+        return None
+    return await log_telemetry_event(
+        ROUTINE_DEVICE, "routine:%s" % routine_id, "focus", ROUTINE_CREDIT_MINUTES,
+        event_id="routine:%s:%s" % (routine_id, token_day()), title=label, goal=GOAL_IBODAT,
+    )
 
 
 # --------------------------------------------------------------------------- streak + freeze shields
@@ -782,7 +856,7 @@ def day_metrics(day: str) -> dict[str, int]:
     """Per-goal focus, distraction and commute minutes of one token day."""
     _ensure_db()
     metrics = {key + "_mins": 0 for key in GOAL_KEYS.values()}
-    metrics.update(focus_mins=0, distract_mins=0, commute_walking_mins=0, commute_bus_mins=0)
+    metrics.update(focus_mins=0, distract_mins=0, commute_walking_mins=0, commute_bus_mins=0, utility_mins=0)
     with closing(_connect()) as conn:
         rows = conn.execute(
             "SELECT category, goal_name, COALESCE(SUM(minutes), 0) FROM activity_logs"
@@ -797,6 +871,8 @@ def day_metrics(day: str) -> dict[str, int]:
                 metrics[GOAL_KEYS[goal] + "_mins"] += total
         elif category == "distraction":
             metrics["distract_mins"] += total
+        elif category == "utility":
+            metrics["utility_mins"] += total
         elif category == "commute":
             key = "commute_bus_mins" if goal == COMMUTE_BUS else "commute_walking_mins"
             metrics[key] += total
@@ -838,13 +914,13 @@ def _evaluate_streak_sync(day: str, priority_total: int, priority_done: int) -> 
         with conn:
             conn.execute(
                 "INSERT OR REPLACE INTO streak_state (date_str, current_streak, best_streak, freeze_shields,"
-                " qualified, used_freeze, ml_mins, arab_mins, uni_mins, eng_mins, admin_mins,"
+                " qualified, used_freeze, ml_mins, ibodat_mins, arab_mins, uni_mins, eng_mins,"
                 " commute_walking_mins, commute_bus_mins, distract_mins)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     day, state["current_streak"], state["best_streak"], state["freeze_shields"],
-                    int(qualified), state["used_freeze"], metrics["ml_mins"], metrics["arab_mins"],
-                    metrics["uni_mins"], metrics["eng_mins"], metrics["admin_mins"],
+                    int(qualified), state["used_freeze"], metrics["ml_mins"], metrics["ibodat_mins"],
+                    metrics["arab_mins"], metrics["uni_mins"], metrics["eng_mins"],
                     metrics["commute_walking_mins"], metrics["commute_bus_mins"], metrics["distract_mins"],
                 ),
             )
@@ -879,7 +955,7 @@ def _dashboard_stats(today: str) -> dict[str, Any]:
     days90 = [end - timedelta(days=i) for i in range(89, -1, -1)]
     start = days90[0].isoformat()
 
-    empty = {"ml": 0, "arab": 0, "uni": 0, "eng": 0, "admin": 0, "focus": 0, "distract": 0, "walking": 0, "bus": 0}
+    empty = dict({key: 0 for key in GOAL_KEYS.values()}, focus=0, distract=0, utility=0, walking=0, bus=0)
     per_day: dict[str, dict[str, int]] = {}
     apps: dict[str, dict[str, int]] = {}
     week_start = (end - timedelta(days=6)).isoformat()
@@ -907,12 +983,16 @@ def _dashboard_stats(today: str) -> dict[str, Any]:
                 bucket[GOAL_KEYS[goal]] += total
         elif category == "distraction":
             bucket["distract"] += total
+        elif category == "utility":
+            bucket["utility"] += total
         elif category == "commute":
             bucket["bus" if goal == COMMUTE_BUS else "walking"] += total
-        if category != "commute" and date_str >= week_start:
-            entry = apps.setdefault(app or "?", {"minutes": 0, "focus_mins": 0, "distract_mins": 0})
+        if category in ("focus", "distraction", "utility") and date_str >= week_start:
+            entry = apps.setdefault(
+                app or "?", {"minutes": 0, "focus_mins": 0, "distract_mins": 0, "utility_mins": 0}
+            )
             entry["minutes"] += total
-            entry["focus_mins" if category == "focus" else "distract_mins"] += total
+            entry[{"focus": "focus_mins", "distraction": "distract_mins"}.get(category, "utility_mins")] += total
 
     today_bucket = per_day.get(today, dict(empty))
     week_days = [d.isoformat() for d in days90[-7:]]
@@ -921,22 +1001,22 @@ def _dashboard_stats(today: str) -> dict[str, Any]:
         key = GOAL_KEYS[goal]
         actual = sum(per_day.get(d, empty)[key] for d in week_days)
         target = WEEKLY_TARGETS[goal]
-        weekly.append({"goal": goal, "key": key, "actual": actual, "target": target,
+        weekly.append({"goal": goal, "key": key, "actual": actual, "target": target, "badge": GOAL_BADGES[goal],
                        "pct": round(100.0 * actual / target, 1) if target else 0.0})
 
     history = []
     for d in days90[-30:]:
         b = per_day.get(d.isoformat(), empty)
-        history.append({"date": d.isoformat(), "ml": b["ml"], "arab": b["arab"], "uni": b["uni"],
-                        "eng": b["eng"], "admin": b["admin"], "commute": b["walking"] + b["bus"],
-                        "distract": b["distract"]})
+        history.append(dict({key: b[key] for key in GOAL_KEYS.values()}, date=d.isoformat(),
+                            commute=b["walking"] + b["bus"], walking=b["walking"], bus=b["bus"],
+                            distract=b["distract"], utility=b["utility"]))
 
     heatmap = []
     for d in days90:
         iso = d.isoformat()
         b = per_day.get(iso, empty)
         heatmap.append({"date": iso, "status": _heat_status(streak_rows.get(iso), d, b["focus"], b["distract"]),
-                        "focus_mins": b["focus"]})
+                        "focus_mins": b["focus"], "distract_mins": b["distract"]})
 
     top_apps = sorted(
         ({"app": name, **vals} for name, vals in apps.items()), key=lambda a: a["minutes"], reverse=True
@@ -948,9 +1028,14 @@ def _dashboard_stats(today: str) -> dict[str, Any]:
             "distract_mins": today_bucket["distract"],
             "commute_walking_mins": today_bucket["walking"],
             "commute_bus_mins": today_bucket["bus"],
+            "notion_utility_mins": today_bucket["utility"],
+            "notion_utility_cap": NOTION_DAILY_CAP,
+            "max_distract_mins": MAX_DISTRACT_FOR_STREAK,
             "goal_mins": {goal: today_bucket[GOAL_KEYS[goal]] for goal in GOALS},
             "requirement": dict(zip(("focus", "ml"), streak_requirement(end))),
         },
+        "goals": [{"goal": g, "key": GOAL_KEYS[g], "badge": GOAL_BADGES[g], "weekly_target": WEEKLY_TARGETS[g]}
+                  for g in GOALS],
         "weekly_goals": weekly,
         "top_apps": top_apps,
         "history_30d": history,
@@ -981,11 +1066,26 @@ async def get_dashboard_data() -> dict[str, Any]:
         log.exception("dashboard: tasks failed")
         errors.append("tasks: %s" % exc)
         tasks = []
-    stats["today"]["tasks"] = [
+    today = stats["today"]
+    today["tasks"] = [
         {"id": t["id"], "name": t["name"], "status": t["status"], "mins": t["mins"],
          "is_priority": is_priority_task(t)}
         for t in tasks
     ]
+    priority = [t for t in today["tasks"] if t["is_priority"]]
+    priority_done = sum(1 for t in priority if t["status"] == "Done")
+    need = today["requirement"]
+    ml_now = today["goal_mins"][GOAL_ML]
+    # The 3 streak rules of today, live (the 22:15 audit makes the final call).
+    today["streak_rules"] = {
+        "priority": {"done": priority_done, "total": len(priority), "ok": priority_done == len(priority),
+                     "known": "tasks" not in " ".join(errors)},
+        "focus": {"actual": today["focus_mins"], "required": need["focus"], "ml_actual": ml_now,
+                  "ml_required": need["ml"],
+                  "ok": today["focus_mins"] >= need["focus"] and ml_now >= need["ml"]},
+        "distraction": {"actual": today["distract_mins"], "limit": MAX_DISTRACT_FOR_STREAK,
+                        "ok": today["distract_mins"] <= MAX_DISTRACT_FOR_STREAK},
+    }
     return {
         "balance": lock.get("balance"),
         "locked": lock.get("locked"),

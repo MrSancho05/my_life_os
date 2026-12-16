@@ -30,17 +30,19 @@ WEBHOOK_SECRET = "<WEBHOOK_SECRET>"
 AW_URL = "http://localhost:5600/api/0"
 
 # Strict 1-Goal-1-App rules (lowercase app name / window title). Mirrors the server's classify_activity.
+# PC goals of the Top-5 (Ibodat va Intizom and Arab Tili live on the phone / Telegram routines).
 GOAL_ML = "ML & Career"
-GOAL_UNI = "Universitet"
+GOAL_UNI = "Universitet (80/20)"
 GOAL_ENG = "Texnik Ingliz tili"
-GOAL_ADMIN = "Tizim boshqaruvi"
+# Notion is a system utility, not a goal: 10 min/day with zero reward, then a distraction.
+NOTION_UTILITY = "Notion-Utility"
 
 ML_APPS = {"code.exe", "pycharm64.exe", "cursor.exe"}
 ML_TITLES = ("jupyter", "colab", "localhost:5600")
 UNI_TITLES = ("pdp", "lms", "hemis")                                                # browser only
 ENG_TITLES = ("scikit-learn", "docs.python", "pytorch", "arxiv", "huggingface")     # browser only
 NOTION_APPS = {"notion.exe"}
-NOTION_TITLES = ("notion",)                                                         # browser only
+NOTION_TITLES = ("notion",)                                                         # notion.so tabs
 TELEGRAM_APPS = {"telegram.exe"}
 TELEGRAM_TITLES = ("web.telegram.org", "t.me", "telegram web")                      # browser only
 
@@ -59,11 +61,12 @@ SYSTEM_APPS = {
 PROTECTED_APPS = SYSTEM_APPS
 
 TELEGRAM_GRACE_SECONDS = 180   # free Telegram time per visit; resets when you leave Telegram
-ADMIN_CAP_SECONDS = 600        # Tizim boshqaruvi (Notion) counts as focus for 10 min a day
+NOTION_CAP_SECONDS = 600       # Notion utility allowance per day (10 min), then distraction
 DAY_START_HOUR = 6             # the day rolls over at 06:00, like the server's token day
 
 POLL_SECONDS = 10
 FOCUS_REPORT_SECONDS = 300       # every 5 min of focus        -> POST minutes=5
+UTILITY_REPORT_SECONDS = 300     # every 5 min of Notion       -> POST category=utility, minutes=5
 DISTRACTION_REPORT_SECONDS = 60  # every 1 min of distraction  -> POST minutes=1
 MAX_PENDING_EVENTS = 1000        # bound the offline queue (oldest dropped first)
 HTTP_TIMEOUT = 5
@@ -161,24 +164,27 @@ def _any(title, keywords):
 
 
 def classify_window(app, title):
-    """Return (kind, goal): kind is 'focus', 'telegram', 'neutral' or 'distraction'."""
+    """Return (kind, goal): kind is 'focus', 'utility', 'telegram', 'neutral' or 'distraction'.
+
+    Same precedence as the server: approved app > Notion > approved window title > distraction.
+    """
     if app in SYSTEM_APPS:
         return "neutral", None
     is_browser = app in BROWSERS
     if app in TELEGRAM_APPS or (is_browser and _any(title, TELEGRAM_TITLES)):
         return "telegram", None
-    if app in ML_APPS or _any(title, ML_TITLES):
+    if app in ML_APPS:
+        return "focus", GOAL_ML  # VS Code editing notion_service.py is still ML
+    if app in NOTION_APPS or (is_browser and _any(title, NOTION_TITLES)):
+        return "utility", NOTION_UTILITY
+    if _any(title, ML_TITLES):
         return "focus", GOAL_ML
     if is_browser:
         if _any(title, UNI_TITLES):
             return "focus", GOAL_UNI
         if _any(title, ENG_TITLES):
             return "focus", GOAL_ENG
-        if _any(title, NOTION_TITLES):
-            return "focus", GOAL_ADMIN
         return "distraction", None  # any other browser tab
-    if app in NOTION_APPS:
-        return "focus", GOAL_ADMIN
     return "distraction", None  # any other unapproved app
 
 
@@ -248,9 +254,10 @@ def kill_app(app):
 def new_state():
     return {
         "day": local_day(),
-        "admin_secs": 0.0,      # Notion focus seconds used today (cap: ADMIN_CAP_SECONDS)
+        "notion_secs": 0.0,     # Notion utility seconds used today (cap: NOTION_CAP_SECONDS)
         "telegram_secs": 0.0,   # seconds of the current Telegram visit (grace: TELEGRAM_GRACE_SECONDS)
         "focus": {},            # goal -> {"secs", "app", "title"}
+        "utility": {"secs": 0.0, "app": "notion.exe", "title": ""},  # banked Notion seconds
         "distraction": {},      # app -> seconds
         "titles": {},           # app -> last window title
         "pending": [],          # events waiting to be delivered, in order
@@ -269,15 +276,24 @@ def load_state():
     state = new_state()
     try:
         state["day"] = str(data.get("day") or state["day"])
-        state["admin_secs"] = float(data.get("admin_secs", 0))
+        state["notion_secs"] = float(data.get("notion_secs", data.get("admin_secs", 0)))
+        util = data.get("utility")
+        if isinstance(util, dict):
+            state["utility"] = {"secs": float(util.get("secs", 0)), "app": str(util.get("app", "notion.exe")),
+                                "title": str(util.get("title", ""))}
         state["telegram_secs"] = float(data.get("telegram_secs", 0))
         for key, value in data.get("focus", {}).items():
             if isinstance(value, dict):
-                state["focus"][str(key)] = {
+                bank = {
                     "secs": float(value.get("secs", 0)),
                     "app": str(value.get("app", "")),
                     "title": str(value.get("title", "")),
                 }
+                key = {"Universitet": GOAL_UNI}.get(str(key), str(key))  # old goal names
+                if key == "Tizim boshqaruvi":  # retired fake goal: its Notion time is utility now
+                    state["utility"]["secs"] += bank["secs"]
+                else:
+                    state["focus"][key] = bank
             else:  # state.json of the previous version: {app: seconds}
                 kind, goal = classify_window(str(key), "")
                 if kind == "focus":
@@ -324,6 +340,18 @@ def enqueue_focus(state):
                 "category": "focus", "goal": goal, "minutes": FOCUS_REPORT_SECONDS // 60,
             })
             bank["secs"] -= FOCUS_REPORT_SECONDS
+    _trim_pending(state)
+
+
+def enqueue_utility(state):
+    """Every completed 5 minutes of Notion becomes one utility event (zero reward on the server)."""
+    bank = state["utility"]
+    while bank["secs"] >= UTILITY_REPORT_SECONDS:
+        state["pending"].append({
+            "id": uuid.uuid4().hex, "app": bank["app"], "title": bank["title"],
+            "category": "utility", "minutes": UTILITY_REPORT_SECONDS // 60,
+        })
+        bank["secs"] -= UTILITY_REPORT_SECONDS
     _trim_pending(state)
 
 
@@ -381,7 +409,7 @@ def process_window(state, window, elapsed):
     """Apply one poll's worth of activity to the state (no network except the lock check)."""
     today = local_day()
     if state["day"] != today:
-        state["day"], state["admin_secs"] = today, 0.0
+        state["day"], state["notion_secs"] = today, 0.0
     if window is None:
         state["telegram_secs"] = 0.0
         return None
@@ -396,12 +424,14 @@ def process_window(state, window, elapsed):
         over = state["telegram_secs"] - max(before, TELEGRAM_GRACE_SECONDS)
         if over > 0:
             handle_distraction(state, app, title, over)
-    elif kind == "focus" and goal == GOAL_ADMIN:
-        allowed = max(0.0, ADMIN_CAP_SECONDS - state["admin_secs"])
+    elif kind == "utility":
+        allowed = max(0.0, NOTION_CAP_SECONDS - state["notion_secs"])
         used = min(elapsed, allowed)
         if used > 0:
-            state["admin_secs"] += used
-            bank_focus(state, goal, app, title, used)
+            state["notion_secs"] += used
+            bank = state["utility"]
+            bank["secs"] += used
+            bank["app"], bank["title"] = app, title
         if elapsed - used > 0:  # past the daily Notion cap
             handle_distraction(state, app, title, elapsed - used)
     elif kind == "focus":
@@ -430,6 +460,7 @@ def run_loop():
                 window = None
             process_window(state, window, elapsed)
             enqueue_focus(state)
+            enqueue_utility(state)
             enqueue_distraction(state)
             save_state(state)  # every poll: queued events and banked seconds survive a reboot
             if deliver_pending(state):
