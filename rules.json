@@ -1,0 +1,26 @@
+{
+  "anti_cheat": {
+    "min_telemetry_ratio": 0.7,
+    "repeat_reject_penalty": -10,
+    "completion_reward": 5,
+    "proof_window_mins": 180,
+    "min_proof_text_chars": 20,
+    "min_voice_seconds": 3,
+    "ibodat_window": {
+      "before_mins": 15,
+      "after_mins": 180
+    },
+    "vague_phrases": [
+      "qildim", "qilindi", "bajarildi", "bajardim", "ok", "okay", "ok bo'ldi", "tayyor", "done", "ha",
+      "bo'ldi", "boldi", "tugadi", "tugatdim", "hammasi joyida", "+", "✅", "👍"
+    ],
+    "proof_rules": {
+      "ML & Career": "Kod yoki natija (output) skrinshoti, yoki GitHub commit havolasi",
+      "Arab Tili": "Qisqa ovozli xabar (kamida 3 ta o'rganilgan so'z yoki gap) yoki Quizlet skrinshoti",
+      "Texnik Ingliz tili": "Qisqa ovozli xabar yoki Ibrat/Docs skrinshoti + 1 gaplik xulosa (takeaway)",
+      "Universitet (80/20)": "Konspekt yoki topshiriq rasmi, yoki 2 gaplik qisqa mazmun",
+      "Ibodat va Intizom": "Halol tasdiq — faqat ruxsat etilgan vaqt oynasida, og'ir dalil talab qilinmaydi"
+    },
+    "default_proof_rule": "Ish natijasining skrinshoti/rasmi yoki aniq mazmunli qisqa ovozli xabar"
+  }
+}

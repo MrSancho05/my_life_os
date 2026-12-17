@@ -22,13 +22,13 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+import anti_cheat
 import routines
 from ai_service import generate_ai_response, parse_json
 from notion_service import (
     add_task_to_notion,
     add_token_or_penalty,
     credit_routine_checklist,
-    get_recent_focus_minutes,
     get_strategist_context,
     get_today_tasks,
     update_task_status,
@@ -50,14 +50,9 @@ ADMIN_ID = int(os.getenv("ADMIN_ID"))
 TZ = ZoneInfo("Asia/Tashkent")
 
 PC_CONTEXT = "Kompyuter-Fokus"
-FOCUS_WINDOW_HOURS = 2
-MIN_FOCUS_RATIO = 0.5
-PROOF_WINDOW = timedelta(minutes=30)
 PLAN_TTL = timedelta(minutes=45)
 PUBLIC_URL = os.getenv("PUBLIC_URL", "http://130.192.48.190:8085")
 
-# Set when a computer-task claim was rejected; the next voice message inside the window counts as proof.
-_proof_until: datetime | None = None
 # /plan proposals waiting for the "create in Notion" button: id -> {"placed": [...], "expires": datetime}
 PENDING_PLANS: dict = {}
 
@@ -156,82 +151,49 @@ async def process_with_gemini(
     return parse_json(text), ctx.get("today_tasks") or None
 
 
-async def _telemetry_mismatch(actual_mins: int) -> bool:
-    """True when recorded PC focus in the last 2h is below 50% of the claimed minutes."""
-    if actual_mins <= 0:
-        return False
-    focus = await get_recent_focus_minutes(hours=FOCUS_WINDOW_HOURS, device="pc")
-    return focus < MIN_FOCUS_RATIO * actual_mins
+async def execute_actions(data: dict, tasks: list | None = None) -> list[str]:
+    """Run the model's actions. Returns user-facing notes (verification results, schedule changes).
 
-
-async def execute_actions(data: dict, tasks: list | None = None, proof_provided: bool = False) -> list[str]:
-    """Run the model's actions. Returns user-facing notes (telemetry warnings, schedule changes)."""
-    global _proof_until
+    Every "done" claim (complete_task, or add_task with status Done) goes through the anti-cheat gate:
+    the task is marked Done only after telemetry or proof verification, never on the model's word alone.
+    """
     if tasks is None:
         tasks = await get_today_tasks()
     by_id = {t["id"]: t for t in tasks}
     actions = data.get("actions", [])
-    warnings: list[str] = []
+    notes: list[str] = []
+    unverified = False
+    token_actions: list[dict] = []
 
-    # Cross-verification: claims of finished computer work must be backed by PC telemetry
-    # (or by photo/voice proof). A rejected claim stays open and blocks automatic rewards.
-    rejected: set[int] = set()
-    if not proof_provided:
-        for i, act in enumerate(actions):
-            atype = act.get("type")
-            if atype == "complete_task":
-                task = by_id.get(act.get("page_id"))
-                is_pc = bool(task) and task.get("context") == PC_CONTEXT
-                name = (task or {}).get("name") or act.get("task_name", "vazifa")
-            elif atype in ("add_task", "create_task") and act.get("status") == "Done":
-                is_pc = act.get("context", PC_CONTEXT) == PC_CONTEXT
-                name = act.get("task_name", "vazifa")
-            else:
-                continue
-            claimed = int(act.get("actual_mins") or 0)
-            if is_pc and await _telemetry_mismatch(claimed):
-                rejected.add(i)
-                warnings.append(
-                    f"⚠️ Telemetriya mos kelmadi: «{name}» uchun {claimed} daq fokus aytdingiz, "
-                    f"lekin so'nggi {FOCUS_WINDOW_HOURS} soatda kompyuter fokusi 50% dan kam qayd etilgan. "
-                    "Avtomatik mukofot tokeni berilmaydi — vazifa tasdiqlanmaguncha ochiq qoladi."
-                )
-    if rejected:
-        _proof_until = datetime.now(TZ) + PROOF_WINDOW
-        warnings.append(
-            "📸 Iltimos, ishni tasdiqlovchi rasm (skrinshot/natija) yoki ovozli xabar yuboring."
-        )
-
-    for i, act in enumerate(actions):
+    for act in actions:
         atype = act.get("type")
         if atype == "complete_task" and act.get("page_id"):
-            if i in rejected:
-                continue
-            await update_task_status(
-                page_id=act["page_id"],
-                status="Done",
-                actual_mins=act.get("actual_mins", 0),
-                proof_note=act.get("proof_note", ""),
-            )
+            outcome = await anti_cheat.request_completion(act["page_id"], ADMIN_ID, task=by_id.get(act["page_id"]))
+            unverified = unverified or not outcome["ok"]
+            notes.append(outcome["message"])
         elif atype in ("add_task", "create_task"):
-            await add_task_to_notion(
-                task_name=act.get("task_name", "Yangi vazifa"),
-                planned_mins=act.get("planned_mins", 30),
-                actual_mins=act.get("actual_mins", 0),
-                context=act.get("context", PC_CONTEXT),
-                status="To Do" if i in rejected else act.get("status", "To Do"),
+            claims_done = act.get("status") == "Done"
+            name = act.get("task_name", "Yangi vazifa")
+            planned = act.get("planned_mins", 30)
+            context = act.get("context", PC_CONTEXT)
+            date_iso = datetime.now(TZ).isoformat()
+            page = await add_task_to_notion(
+                task_name=name,
+                planned_mins=planned,
+                actual_mins=0 if claims_done else act.get("actual_mins", 0),
+                context=context,
+                status="To Do",  # a claimed "Done" must be verified first
                 proof_note=act.get("proof_note", ""),
+                date_iso=date_iso,
             )
+            if claims_done and page and page.get("id"):
+                task = {"id": page["id"], "name": name, "status": "To Do", "mins": planned,
+                        "context": context, "start": date_iso, "goal": None}
+                outcome = await anti_cheat.request_completion(page["id"], ADMIN_ID, task=task)
+                unverified = unverified or not outcome["ok"]
+                notes.append(outcome["message"])
         elif atype in ("log_token", "token_penalty"):
-            minutes = act.get("minutes", 0)
-            entry_type = act.get("entry_type", "Mukofot Tokeni")
-            if rejected and entry_type == "Mukofot Tokeni" and minutes:
-                continue  # reward blocked until the claim is proven
-            await add_token_or_penalty(
-                reason=act.get("reason", "Faollik"),
-                entry_type=entry_type,
-                minutes=minutes,
-            )
+            token_actions.append(act)  # applied last, once every claim in this message has been verified
         elif atype == "update_schedule":
             try:
                 summary = await asyncio.to_thread(
@@ -245,18 +207,29 @@ async def execute_actions(data: dict, tasks: list | None = None, proof_provided:
                     act.get("label"),
                     act.get("minutes"),
                 )
-                warnings.append("🗓 Jadval yangilandi: " + summary)
+                notes.append("🗓 Jadval yangilandi: " + summary)
             except ValueError as exc:
-                warnings.append("⚠️ Jadval o'zgarmadi: " + str(exc))
-    return warnings
+                notes.append("⚠️ Jadval o'zgarmadi: " + str(exc))
+
+    for act in token_actions:
+        minutes = act.get("minutes", 0)
+        entry_type = act.get("entry_type", "Mukofot Tokeni")
+        if unverified and entry_type == "Mukofot Tokeni" and minutes:
+            continue  # no reward while a claim in this message is still unproven
+        await add_token_or_penalty(
+            reason=act.get("reason", "Faollik"),
+            entry_type=entry_type,
+            minutes=minutes,
+        )
+    return notes
 
 
 def _with_warnings(reply: str, warnings: list[str]) -> str:
     return "\n\n".join([reply] + warnings) if warnings else reply
 
 
-async def _answer(result: dict, tasks: list | None, proof: bool = False) -> str:
-    warnings = await execute_actions(result, tasks, proof_provided=proof)
+async def _answer(result: dict, tasks: list | None) -> str:
+    warnings = await execute_actions(result, tasks)
     return _with_warnings(result.get("coach_reply", "Bajarildi!"), warnings)
 
 
@@ -314,11 +287,45 @@ async def cmd_status(message: Message):
             reply_markup=keyboard,
         )
         return
-    lines = ["📋 **Bugungi Notion vazifalari:**\n"]
+    lines = ["📋 Bugungi Notion vazifalari:\n"]
+    rows = []
     for t in tasks:
         icon = "✅" if t["status"] == "Done" else "⏳"
         lines.append(f"{icon} {t['name']} ({t['mins']} daq)")
-    await message.answer("\n".join(lines), parse_mode="Markdown", reply_markup=keyboard)
+        if t["status"] != "Done":
+            rows.append([InlineKeyboardButton(text=f"✓ Bajarildi: {t['name'][:40]}", callback_data=f"done:{t['id']}")])
+    if keyboard is not None:
+        rows.extend(keyboard.inline_keyboard)
+    markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    await message.answer("\n".join(lines), reply_markup=markup)
+
+
+@dp.callback_query(F.data.startswith("done:"))
+async def on_done_button(cb: CallbackQuery):
+    """"✓ Bajarildi" — never marks Done directly: telemetry gate first, else a proof request."""
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer()
+        return
+    task_id = cb.data.split(":", 1)[1]
+    await cb.answer("🛡 Tekshirilmoqda...")
+    try:
+        outcome = await anti_cheat.request_completion(task_id, ADMIN_ID)
+    except Exception:
+        logging.getLogger(__name__).exception("verification gate failed for %s", task_id)
+        outcome = {"message": "⚠️ Tekshirib bo'lmadi (Notion). Birozdan keyin qayta bosing."}
+    if cb.message is not None:
+        await cb.message.answer(outcome["message"])
+
+
+@dp.message(Command("bekor"))
+async def cmd_cancel_proof(message: Message):
+    """Stop waiting for a proof (the task simply stays open)."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    removed = await asyncio.to_thread(anti_cheat.clear_pending_proof, ADMIN_ID)
+    await message.answer(
+        "🛑 Dalil kutish bekor qilindi. Vazifa ochiq qoladi." if removed else "Kutilayotgan dalil yo'q."
+    )
 
 
 @dp.message(Command("app"))
@@ -435,20 +442,27 @@ async def on_routine_toggle(cb: CallbackQuery):
     await cb.answer(note)
 
 
+async def _proof_reply(wait_msg: Message, outcome: dict) -> None:
+    await wait_msg.edit_text(outcome["message"])
+
+
 @dp.message(F.voice)
 async def handle_voice(message: Message):
-    global _proof_until
     if message.from_user.id != ADMIN_ID:
         return
     wait_msg = await message.answer("🎙 Ovoz tahlil qilinmoqda...")
-    file = await bot.get_file(message.voice.file_id)
-    audio_io = await bot.download_file(file.file_path)
-    proof = _proof_until is not None and datetime.now(TZ) <= _proof_until
     try:
-        result, tasks = await process_with_gemini(audio_bytes=audio_io.read())
-        if proof:
-            _proof_until = None
-        reply = await _answer(result, tasks, proof)
+        file = await bot.get_file(message.voice.file_id)
+        audio = (await bot.download_file(file.file_path)).read()
+        outcome = await anti_cheat.handle_proof(
+            ADMIN_ID, audio_bytes=audio, mime_type=message.voice.mime_type or "audio/ogg",
+            audio_seconds=message.voice.duration, ai_client=ai_client,
+        )
+        if outcome is not None:
+            await _proof_reply(wait_msg, outcome)
+            return
+        result, tasks = await process_with_gemini(audio_bytes=audio)
+        reply = await _answer(result, tasks)
     except Exception:
         logging.getLogger(__name__).exception("voice handling failed")
         reply = "⚠️ Xabarni qayta ishlab bo'lmadi. Qaytadan yuboring."
@@ -457,16 +471,20 @@ async def handle_voice(message: Message):
 
 @dp.message(F.photo)
 async def handle_photo(message: Message):
-    global _proof_until
     if message.from_user.id != ADMIN_ID:
         return
     wait_msg = await message.answer("📸 Dalil tahlil qilinmoqda...")
-    file = await bot.get_file(message.photo[-1].file_id)
-    image_io = await bot.download_file(file.file_path)
     try:
-        result, tasks = await process_with_gemini(user_text=message.caption, image_bytes=image_io.read())
-        _proof_until = None
-        reply = await _answer(result, tasks, proof=True)
+        file = await bot.get_file(message.photo[-1].file_id)
+        image = (await bot.download_file(file.file_path)).read()
+        outcome = await anti_cheat.handle_proof(
+            ADMIN_ID, text=message.caption, image_bytes=image, mime_type="image/jpeg", ai_client=ai_client,
+        )
+        if outcome is not None:
+            await _proof_reply(wait_msg, outcome)
+            return
+        result, tasks = await process_with_gemini(user_text=message.caption, image_bytes=image)
+        reply = await _answer(result, tasks)
     except Exception:
         logging.getLogger(__name__).exception("photo handling failed")
         reply = "⚠️ Rasmni qayta ishlab bo'lmadi. Qaytadan yuboring."
@@ -478,8 +496,12 @@ async def handle_text(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
     try:
-        result, tasks = await process_with_gemini(user_text=message.text)
-        reply = await _answer(result, tasks)
+        outcome = await anti_cheat.handle_proof(ADMIN_ID, text=message.text, ai_client=ai_client)
+        if outcome is not None:
+            reply = outcome["message"]
+        else:
+            result, tasks = await process_with_gemini(user_text=message.text)
+            reply = await _answer(result, tasks)
     except Exception:
         logging.getLogger(__name__).exception("text handling failed")
         reply = "⚠️ Xabarni qayta ishlab bo'lmadi. Qaytadan yuboring."

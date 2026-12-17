@@ -132,6 +132,8 @@ async def get_today_tasks(include_future: bool = True):
         date_value = (props.get("Date") or {}).get("date") or {}
         prio_prop = props.get("Priority") or {}
         priority = (prio_prop.get("select") or prio_prop.get("status") or {}).get("name", "")
+        goal_prop = props.get("Goal") or props.get("Maqsad") or {}
+        goal = ((goal_prop.get("select") or {}).get("name") if isinstance(goal_prop, dict) else None) or None
         tasks.append(
             {
                 "id": page["id"],
@@ -142,6 +144,7 @@ async def get_today_tasks(include_future: bool = True):
                 "context": context,
                 "priority": priority,
                 "start": date_value.get("start"),
+                "goal": goal,
             }
         )
     return tasks
@@ -474,6 +477,34 @@ def _ensure_db() -> None:
                     )
                     """
                 )
+                # Anti-cheat: one proof request per user, plus an audit trail of every verdict.
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS pending_proofs (
+                        user_id INTEGER PRIMARY KEY,
+                        task_id TEXT,
+                        task_title TEXT,
+                        goal TEXT,
+                        requested_at TEXT
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS verification_log (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        date TEXT,
+                        task_id TEXT,
+                        goal TEXT,
+                        method TEXT,
+                        result TEXT,
+                        reason TEXT,
+                        created_at TEXT,
+                        credited_mins INTEGER NOT NULL DEFAULT 0
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_verification_day ON verification_log (date, task_id, result)")
                 _migrate_legacy_telemetry(conn)
                 _migrate_goal_names(conn)
         _db_ready = True

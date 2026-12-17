@@ -776,3 +776,163 @@ def format_placed(placed: list[dict[str, Any]]) -> str:
         % (p["start"].strftime("%H:%M"), p["end"].strftime("%H:%M"), p["context"], p["task_name"], p["planned_mins"])
         for p in placed
     )
+
+
+# --------------------------------------------------------------------------- anti-cheat: nazoratchi (proof verifier)
+
+RULES_PATH = os.path.join(_HERE, "rules.json")
+
+ANTI_CHEAT_DEFAULTS: dict[str, Any] = {
+    "min_telemetry_ratio": 0.7,
+    "repeat_reject_penalty": -10,
+    "completion_reward": 5,
+    "proof_window_mins": 180,
+    "min_proof_text_chars": 20,
+    "min_voice_seconds": 3,
+    "ibodat_window": {"before_mins": 15, "after_mins": 180},
+    "vague_phrases": ["qildim", "bajarildi", "bajardim", "ok", "tayyor", "done", "ha", "bo'ldi", "tugadi"],
+    "proof_rules": {},
+    "default_proof_rule": "Ish natijasining skrinshoti/rasmi yoki aniq mazmunli qisqa ovozli xabar",
+}
+MIN_AUDIO_BYTES = 1000  # a Telegram voice note shorter than ~1 s is smaller than this
+
+NAZORATCHI_PROMPT = """
+Sen "Nazoratchi" san — Life OS tizimining qattiqqo'l, adolatli anti-cheat tekshiruvchisi.
+Vazifang: foydalanuvchi yuborgan dalil (rasm, ovoz yoki matn) haqiqatan ko'rsatilgan vazifa bajarilganini
+isbotlaydimi — shuni hal qilish. Foydalanuvchi o'zini aldamasligi uchun sen yordam berasan.
+
+QAT'IY MEZONLAR:
+1. Dalil aynan shu vazifa va maqsadga tegishli bo'lishi shart. Boshqa mavzudagi, bo'sh, qorong'i, tasodifiy,
+   internetdan olingan (stock) rasm, meme, ish stoli yoki bosh sahifa skrinshoti — RAD.
+2. Matn aniq mazmunga ega bo'lishi kerak: nima qilindi, nima o'rganildi, qanday natija. "qildim", "bajarildi",
+   "ok", umumiy va mazmunsiz gaplar — RAD.
+3. Ovozli xabarda haqiqiy mazmun eshitilishi kerak (masalan, arab tili uchun kamida 3 ta o'rganilgan so'z yoki gap,
+   ingliz tili uchun aniq xulosa). Jimlik, shovqin, "qildim" deyish — RAD.
+4. ML & Career: kod, terminal/notebook natijasi, grafik, model metrikasi yoki to'g'ri formatdagi GitHub commit
+   havolasi (github.com/<user>/<repo>/commit/<sha>) qabul qilinadi.
+5. Shubha bo'lsa — RAD et va nima yetishmayotganini aniq ayt. Hech qachon yumshoqlik qilma.
+
+Faqat JSON qaytar: {"approved": true yoki false, "reason": "o'zbek tilida 1-2 qisqa gap"}
+"""
+
+_ai_client = None
+
+
+def load_anti_cheat_rules(path: str | None = None) -> dict[str, Any]:
+    """The `anti_cheat` section of rules.json merged over safe defaults (read on every call: tiny file)."""
+    rules = json.loads(json.dumps(ANTI_CHEAT_DEFAULTS))
+    try:
+        with open(path or RULES_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+        section = data.get("anti_cheat") if isinstance(data, dict) else None
+        if isinstance(section, dict):
+            rules.update(section)
+    except (OSError, ValueError) as exc:
+        log.warning("rules.json unreadable (%s): anti-cheat defaults in use", exc)
+    return rules
+
+
+def proof_rule_for(goal: str | None, rules: dict[str, Any] | None = None) -> str:
+    rules = rules or load_anti_cheat_rules()
+    return (rules.get("proof_rules") or {}).get(goal or "") or rules.get("default_proof_rule") or ""
+
+
+def _normalize_text(text: str) -> str:
+    text = re.sub(r"[\u2018\u2019\u02bb\u02bc`]", "'", text or "")
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+def precheck_proof(
+    text: str | None = None,
+    image_bytes: bytes | None = None,
+    audio_bytes: bytes | None = None,
+    audio_seconds: int | None = None,
+    rules: dict[str, Any] | None = None,
+) -> str | None:
+    """Deterministic first filter (no AI). Returns a rejection reason, or None when the proof may go to the AI."""
+    rules = rules or load_anti_cheat_rules()
+    if image_bytes is not None:
+        return None if len(image_bytes) > 0 else "Rasm bo'sh yoki yuklanmadi."
+    if audio_bytes is not None:
+        if len(audio_bytes) < MIN_AUDIO_BYTES:
+            return "Ovozli xabar bo'sh yoki juda qisqa."
+        min_secs = int(rules.get("min_voice_seconds") or 0)
+        if audio_seconds is not None and audio_seconds < min_secs:
+            return "Ovozli xabar juda qisqa (kamida %d soniya, aniq mazmun bilan)." % min_secs
+        return None
+    cleaned = _normalize_text(text or "")
+    if not cleaned:
+        return "Dalil yuborilmadi."
+    vague = {_normalize_text(p) for p in rules.get("vague_phrases") or []}
+    if cleaned.rstrip("!.") in vague:
+        return "Mazmunsiz javob (\"%s\") dalil emas. Nima qilganingizni aniq yozing." % (text or "").strip()[:30]
+    min_chars = int(rules.get("min_proof_text_chars") or 0)
+    if len(cleaned) < min_chars:
+        return "Matn juda qisqa (kamida %d belgi). Aniq natijani yozing." % min_chars
+    return None
+
+
+def _get_ai_client():
+    global _ai_client
+    if _ai_client is None:
+        from google import genai
+
+        _ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+    return _ai_client
+
+
+async def verify_task_proof(
+    goal: str | None,
+    task_title: str,
+    text: str | None = None,
+    image_bytes: bytes | None = None,
+    audio_bytes: bytes | None = None,
+    mime_type: str | None = None,
+    audio_seconds: int | None = None,
+    ai_client: Any = None,
+) -> dict[str, Any]:
+    """Nazoratchi: strict AI check of a proof (gemini-3.5-flash). Returns {"approved": bool, "reason": str}.
+
+    Vague text, empty images and empty/too-short audio are rejected before any AI call. When the AI itself
+    fails, the result carries "error": True so the caller neither logs a rejection nor applies a penalty.
+    """
+    rules = load_anti_cheat_rules()
+    reason = precheck_proof(text, image_bytes, audio_bytes, audio_seconds, rules)
+    if reason:
+        return {"approved": False, "reason": reason}
+
+    from google.genai import types
+
+    from ai_service import generate_ai_response, parse_json
+
+    instruction = (
+        "Vazifa: «%s»\nMaqsad: %s\nTalab qilinadigan dalil: %s\n"
+        % (task_title, goal or "aniqlanmagan", proof_rule_for(goal, rules))
+    )
+    contents: list[Any] = []
+    if image_bytes is not None:
+        contents.append(types.Part.from_bytes(data=image_bytes, mime_type=mime_type or "image/jpeg"))
+        instruction += "Dalil turi: rasm/skrinshot."
+    elif audio_bytes is not None:
+        contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/ogg"))
+        instruction += "Dalil turi: ovozli xabar. Avval nimani eshitganingni aniqla, keyin baho ber."
+    else:
+        instruction += "Dalil turi: matn."
+    if text:
+        instruction += "\nFoydalanuvchi matni/izohi: «%s»" % text.strip()[:1500]
+    contents.append(instruction)
+
+    try:
+        answer = await generate_ai_response(
+            ai_client or _get_ai_client(), contents, system=NAZORATCHI_PROMPT,
+            deep_strategy=True, json_mode=True, temperature=0.0,
+        )
+        data = parse_json(answer)
+    except Exception as exc:
+        log.exception("verify_task_proof failed")
+        return {"approved": False, "reason": "Nazoratchi hozir javob bermadi (%s). Dalilni qayta yuboring." % type(exc).__name__, "error": True}
+    approved = data.get("approved") is True  # anything but a literal true is a rejection
+    reason = str(data.get("reason") or "").strip()[:400]
+    if not reason:
+        reason = "Dalil tasdiqlandi." if approved else "Dalil vazifaga mos kelmadi."
+    return {"approved": approved, "reason": reason}

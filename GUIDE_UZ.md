@@ -72,10 +72,11 @@ Qoidalar:
 
 **Telegram bot:**
 - Buyruqlar:
-  - `/start` yoki `/status` — bugungi vazifalar va panel tugmasi.
+  - `/start` yoki `/status` — bugungi vazifalar, har biri uchun **"✓ Bajarildi"** tugmasi va panel tugmasi.
   - `/app` — panelni ochish tugmasi.
   - `/schedule` — bugungi jadval.
   - `/plan` — chuqur reja. Uning ostidagi "✅ Notion'da yaratish" tugmasi vazifalarni Notion'ga yozadi.
+  - `/bekor` — dalil kutishni bekor qilish (vazifa ochiq qoladi).
 - Botga matn, ovoz yoki rasm yuborsangiz ham bo'ladi. Sun'iy intellekt (AI) tushunadi va Notion'dagi vazifani yangilaydi.
 
 **Notion:**
@@ -134,6 +135,8 @@ Muhim nozikliklar:
 | Har **1 daqiqa** chalg'ish | **−1 token** |
 | 22:15 da **bajarilmagan har bir** bugungi vazifa | **−15 token** (Jazo-Cheklov) |
 | Ertalabki (06:00) yoki Qur'on rutinasini to'liq belgilash | Ibodatga **15 daqiqa** fokus yoziladi (bu ham tokenga qo'shiladi) |
+| Vazifa **tasdiqlansa** (telemetriya, dalil yoki halol Ibodat tasdig'i) | **+5 token** |
+| Bir vazifaning dalili bir kunda **2-marta va undan ko'p** rad etilsa | har rad uchun **−10 token** |
 | Avtobus / piyoda yo'l | **0** — na qo'shiladi, na yechiladi |
 | Notion (birinchi 10 daqiqa) | **0** |
 
@@ -152,18 +155,49 @@ Muhim nozikliklar:
 Qulflanganda PC ruxsat berilmagan ilovalarni darhol yopadi. Panel tepasida qizil **QULFLANGAN** yozuvi chiqadi.
 
 **Qulfni qanday ochish mumkin:**
-- `[!]` vazifani tugating va panelda **"Bajarildi"** tugmasini bosing yoki botga yozing.
+- `[!]` vazifani tugating va **"Bajarildi"** tugmasini bosing. Vazifa tekshiruvdan o'tgach (pastdagi 3.1-bo'lim) qulf ochiladi.
 - Balans 0 dan kam bo'lsa, ruxsat berilgan ilovada ishlab token yig'ing (har 15 daqiqa = +5).
 
-⚠️ **Panelda "Bajarildi" tugmasini bosish token bermaydi.**
-- U faqat Notion'da vazifani "Done" qiladi va (agar u `[!]` bo'lsa) qulfni ochadi.
-- Shuning uchun animatsiyada "+5 TOKEN" emas, haqiqiy o'zgarish yoziladi: "QULF OCHILDI" yoki "+1 MISSIYA".
-- Tokenlar fokus daqiqalardan keladi.
+### 3.1. Anti-cheat: "✓ Bajarildi" endi tekshiriladi (3 qatlam)
 
-**Bot orqali vazifani tugatish:**
-- AI ba'zan token ham beradi.
-- Lekin "Kompyuter-Fokus" turidagi vazifani tugatdim desangiz, bot oxirgi 2 soatdagi PC fokusingizni tekshiradi.
-- PC fokus 50% dan kam bo'lsa, bot ishonmaydi va **30 daqiqa ichida isbot** so'raydi: rasm yoki ovozli xabar.
+"Bajarildi" tugmasini bosish (Telegram'da, panelda yoki botga "tugatdim" deb yozish) vazifani **darhol "Done" qilmaydi**.
+Avval tizim tekshiradi. Sozlamalar `rules.json` faylidagi `anti_cheat` bo'limida.
+
+**1-qatlam — Telemetriya.**
+- Tizim vazifaning maqsadini aniqlaydi:
+  - Notion'dagi Goal maydonidan;
+  - bo'lmasa, nomidagi so'zlardan: "Kaggle/kod" → ML, "Quizlet/so'z" → Arab tili, "LMS/topshiriq" → Universitet va hokazo.
+- Keyin bugun shu maqsad bo'yicha `telemetry.db`ga yozilgan fokus daqiqalarini sanaydi.
+- Yozilgan daqiqalar rejadagining **kamida 70%** bo'lsa (masalan, 30 daqiqalik vazifa uchun 21 daqiqa) — vazifa avtomatik tasdiqlanadi va **+5 token** beriladi.
+- Bitta daqiqa ikki vazifani tasdiqlay olmaydi: bir vazifa uchun ishlatilgan daqiqalar boshqasiga qayta sanalmaydi.
+
+**2-qatlam — Dalil so'rovi.**
+- Telemetriya yetmasa, vazifa ochiq qoladi.
+- Bot Telegram'da dalil so'raydi va "12/21 daq" kabi hisobni ko'rsatadi.
+- Panelda sariq **"NAZORATCHI · DALIL KERAK"** oynasi chiqadi.
+
+| Maqsad | Qanday dalil kerak |
+|---|---|
+| ML & Career | Kod yoki natija skrinshoti, yoki GitHub commit havolasi |
+| Arab Tili | Qisqa ovozli xabar (kamida 3 ta o'rganilgan so'z yoki gap) yoki Quizlet skrinshoti |
+| Texnik Ingliz tili | Qisqa ovozli xabar yoki Ibrat/Docs skrinshoti + 1 gaplik xulosa |
+| Universitet (80/20) | Konspekt yoki topshiriq rasmi, yoki 2 gaplik qisqa mazmun |
+| Ibodat va Intizom | Dalil shart emas — halol tasdiq, lekin **faqat vaqt oynasida** (vazifa vaqtidan 15 daqiqa oldin — 3 soat keyin) |
+
+**3-qatlam — Nazoratchi (AI tekshiruvchi).**
+- Dalil so'ralgandan keyingi **rasm, ovozli yoki matnli xabaringiz** dalil sifatida tekshiriladi (3 soat ichida).
+- Avval oddiy filtr ishlaydi:
+  - "qildim", "bajarildi", "ok" kabi so'zlar va 20 belgidan qisqa matn — rad;
+  - bo'sh rasm, bo'sh yoki 3 soniyadan qisqa ovoz — rad.
+- Keyin AI dalilni vazifaga solishtiradi. Mos bo'lmasa yoki shubhali bo'lsa — rad.
+- Tasdiqlansa: vazifa "Done" bo'ladi va **+5 token** beriladi.
+- Rad etilsa: sababi yoziladi. Bir vazifa bir kunda **2-marta va undan ko'p** rad etilsa, har safar **−10 token**.
+- AI texnik sabab bilan javob bermasa, bu rad hisoblanmaydi — dalilni qayta yuboring.
+- Dalil kutayotganda oddiy savol yozsangiz, u ham dalil deb tekshiriladi. Avval `/bekor` buyrug'ini yuboring.
+- 22:15 dagi hisobotda bugun nechta dalil rad etilgani ko'rsatiladi.
+
+**Bot orqali tugatish ("tugatdim" deb yozish) ham xuddi shu tekshiruvdan o'tadi.**
+- Tekshiruvdan o'tmagan da'vo bo'lsa, AI bergan mukofot tokeni ham berilmaydi.
 
 ---
 
@@ -254,7 +288,9 @@ Panelning "Bugungi 3 qoida" kartasida qaysi qoida bajarilgani (✓) yoki bajaril
   - **DINAMIKA** — 7 yoki 30 kunlik grafik va yo'l vaqti.
   - **STREK** — strek, qalqonlar, 3 qoida, 90 kunlik xarita.
 - Katta ekranda (kompyuter, planshet) hammasi bitta ekranda ko'rinadi.
-- Vazifani tugatgach, yonidagi **"Bajarildi"** tugmasini bosing. Yashil to'lqin chiqadi va telefon titraydi.
+- Vazifani tugatgach, yonidagi **"Bajarildi"** tugmasini bosing.
+  - Telemetriya yetarli bo'lsa: yashil to'lqin, "+5 TOKEN" va telefon titraydi.
+  - Yetmasa: sariq "DALIL KERAK" oynasi chiqadi, tugma "Qayta tekshir" bo'ladi. "📎 Telegram'da dalil yuborish" tugmasi sizni botga qaytaradi.
 - Yuqoridagi **⟳** — yangilash. Panel o'zi ham har 60 soniyada yangilanadi.
 - **⚔️ FOKUSGA QAYTISH** — panelni yopadi va ishga qaytaradi. Brauzerda bo'lsangiz, oynani o'zingiz yoping.
 - Tepadagi yozuv sizga hozir nima qilish kerakligini aytadi:

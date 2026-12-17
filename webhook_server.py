@@ -10,13 +10,13 @@ from aiogram import Bot
 from aiohttp import web
 from dotenv import load_dotenv
 
+import anti_cheat
 from notion_service import (
     BUS_NUDGE_TEXT,
     get_dashboard_data,
     get_lock_state,
     get_token_balance,
     log_telemetry_event,
-    update_task_status,
 )
 
 load_dotenv()
@@ -163,32 +163,66 @@ async def handle_token_balance(request: web.Request) -> web.Response:
     return web.json_response(state)
 
 
+async def _pending_proof() -> dict | None:
+    try:
+        return await asyncio.to_thread(anti_cheat.get_pending_proof, _admin_id())
+    except Exception:
+        log.exception("reading pending_proofs failed")
+        return None
+
+
 async def handle_dashboard(request: web.Request) -> web.Response:
     try:
         data = await get_dashboard_data()
     except Exception:
         log.exception("get_dashboard_data failed")
         return web.json_response({"error": "failed to build dashboard"}, status=502)
+    data["pending_proof"] = await _pending_proof()
     return web.json_response(data, headers={"Cache-Control": "no-store"})
 
 
 async def handle_task_complete(request: web.Request) -> web.Response:
+    """Dashboard "✓ Bajarildi": the anti-cheat gate decides; the task is never marked Done unverified.
+
+    proof_required / rejected -> 200 {"ok": false, "status": ..., "message": ...} (+ the request is also sent
+    to the user's Telegram chat, where the proof is answered). approved / already_done -> the refreshed
+    dashboard with ok=true and completed_task.
+    """
     task_id = request.match_info["task_id"]
     if not NOTION_ID_RE.match(task_id):
         return _bad("invalid task id")
     try:
-        await update_task_status(page_id=task_id, status="Done")
+        outcome = await anti_cheat.request_completion(task_id, _admin_id())
     except Exception:
-        log.exception("completing task %s failed", task_id)
+        log.exception("verification gate for task %s failed", task_id)
         return web.json_response({"error": "failed to update task"}, status=502)
-    # The task is Done in Notion already; a failed dashboard refresh must not report a failed completion.
+
+    status = outcome["status"]
+    if status == "not_found":
+        return web.json_response({"ok": False, "status": "not_found", "message": outcome["message"]}, status=404)
+    if not outcome["ok"]:
+        if status == "proof_required":
+            try:
+                await request.app[BOT_KEY].send_message(_admin_id(), outcome["message"])
+            except Exception:
+                log.exception("failed to send the proof request to Telegram")
+        body = {key: outcome.get(key) for key in ("status", "message", "logged_mins", "required_mins", "goal", "task_id")}
+        body["ok"] = False
+        if status == "rejected":
+            body["penalty"] = outcome.get("penalty", 0)
+        return web.json_response(body, headers={"Cache-Control": "no-store"})
+
+    # Done in Notion already; a failed dashboard refresh must not report a failed completion.
     try:
         data = await get_dashboard_data()
+        data["pending_proof"] = await _pending_proof()
     except Exception:
         log.exception("dashboard refresh after completing %s failed", task_id)
         data = {}
+    verification = {key: outcome.get(key) for key in ("status", "method", "reward", "logged_mins", "required_mins", "message")}
     return web.json_response(
-        dict(data, ok=True, completed_task={"id": task_id, "status": "Done"}),
+        dict(data, ok=True, verification=verification,
+             completed_task={"id": task_id, "status": "Done"}),
         headers={"Cache-Control": "no-store"},
     )
 

@@ -134,7 +134,7 @@
   /* ---------- cards ---------- */
   .card {
     position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 18px;
-    padding: 16px; margin-bottom: var(--gap); overflow: hidden;
+    padding: 16px; margin-bottom: var(--gap); overflow: hidden; overflow: clip; /* clip: never scrollable, even by focus or scrollIntoView */
     backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 14px 34px rgba(0, 0, 0, 0.38);
   }
@@ -234,6 +234,24 @@
   .done-btn .ico { filter: none; stroke-width: 2.6; width: 15px; height: 15px; }
   .done-btn:active { transform: scale(0.93); }
   .done-btn[disabled] { opacity: .6; }
+  .done-btn.wait { color: #1f1300; background: linear-gradient(135deg, var(--amber), #fbbf24); box-shadow: 0 0 16px rgba(245, 158, 11, 0.35); }
+  .mission .meta.proof { color: var(--amber); }
+  /* anti-cheat: Nazoratchi proof panel */
+  .proof-box { display: none; margin-top: 12px; padding: 12px 13px; border-radius: 14px; border: 1px solid rgba(245, 158, 11, 0.55);
+    background: linear-gradient(135deg, rgba(120, 53, 15, 0.38), rgba(10, 14, 24, 0.6)); animation: boot .35s var(--ease) both; }
+  .proof-box.show { display: block; }
+  .proof-box.rej { border-color: rgba(239, 68, 68, 0.6); background: linear-gradient(135deg, rgba(127, 29, 29, 0.42), rgba(10, 14, 24, 0.6)); }
+  .proof-head { display: flex; align-items: center; gap: 7px; font: 800 11px var(--hud); letter-spacing: .14em; color: var(--amber); }
+  .proof-box.rej .proof-head { color: var(--crimson); }
+  .proof-task { font-weight: 700; font-size: 14px; margin-top: 6px; word-break: break-word; }
+  .proof-meter { height: 7px; border-radius: 6px; background: rgba(148, 163, 184, 0.16); margin: 9px 0 5px; overflow: hidden; }
+  .proof-meter i { display: block; height: 100%; width: 0; border-radius: 6px; background: linear-gradient(90deg, var(--crimson), var(--amber));
+    transition: width .45s var(--ease); }
+  .proof-nums { font: 600 11.5px var(--mono); color: var(--muted); }
+  .proof-msg { font-size: 13px; line-height: 1.5; margin-top: 7px; white-space: pre-line; color: var(--text); }
+  .proof-go { margin-top: 10px; width: 100%; font: 800 12.5px var(--sans); color: #1f1300; border: none; border-radius: 11px; padding: 10px;
+    cursor: pointer; background: linear-gradient(135deg, var(--amber), #fbbf24); box-shadow: 0 0 16px rgba(245, 158, 11, 0.3); }
+  .proof-go:active { transform: scale(0.97); }
   .done-mark { color: var(--emerald); flex: none; }
   .shock { position: absolute; inset: 0; border-radius: 12px; pointer-events: none; opacity: 0;
     background: radial-gradient(circle at var(--x, 85%) 50%, rgba(16, 185, 129, 0.75), rgba(16, 185, 129, 0.18) 45%, transparent 70%); }
@@ -341,6 +359,7 @@
     background: rgba(16, 185, 129, 0.96); color: #04130f; font: 700 13px var(--sans); padding: 10px 16px; border-radius: 12px; box-shadow: 0 0 22px rgba(16, 185, 129, 0.5); }
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .toast.err { background: rgba(239, 68, 68, 0.96); color: #fff; box-shadow: 0 0 22px rgba(239, 68, 68, 0.5); }
+  .toast.warn { background: rgba(245, 158, 11, 0.96); color: #1f1300; box-shadow: 0 0 22px rgba(245, 158, 11, 0.45); }
 
   /* ---------- skeleton ---------- */
   .skel { position: relative; color: transparent !important; text-shadow: none !important; -webkit-text-fill-color: transparent;
@@ -466,6 +485,14 @@
       <div class="card s-missions">
         <div class="card-title"><svg class="ico sm"><use href="#i-target"/></svg><span class="t">Bugungi Missiyalar</span><span class="chip" id="mission-count">0/0</span></div>
         <div id="missions"><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div></div>
+        <div class="proof-box" id="proof-box" role="status" aria-live="polite">
+          <div class="proof-head"><svg class="ico sm"><use href="#i-shield"/></svg><span id="proof-head">NAZORATCHI · DALIL KERAK</span></div>
+          <div class="proof-task" id="proof-task"></div>
+          <div class="proof-meter" id="proof-meter"><i id="proof-fill"></i></div>
+          <div class="proof-nums" id="proof-nums"></div>
+          <div class="proof-msg" id="proof-msg"></div>
+          <button type="button" class="proof-go" id="proof-go">📎 Telegram'da dalil yuborish</button>
+        </div>
       </div>
 
       <div class="card s-donut">
@@ -628,7 +655,7 @@
   var SVG_NS = "http://www.w3.org/2000/svg";
   var desktopQuery = window.matchMedia("(min-width: 900px)");
 
-  var state = { data: null, tab: "home", range: 7, charts: {}, dirty: {}, busy: false, selectedDay: null };
+  var state = { data: null, tab: "home", range: 7, charts: {}, dirty: {}, busy: false, selectedDay: null, proof: null };
 
   // ------------------------------------------------------------------ helpers
   function $(id) { return document.getElementById(id); }
@@ -670,11 +697,11 @@
     })(start);
   }
   function toast(text, isError) {
-    var t = $("toast");
+    var t = $("toast"), kind = isError === "warn" ? " warn" : isError ? " err" : "";
     t.textContent = text;
-    t.className = "toast show" + (isError ? " err" : "");
+    t.className = "toast show" + kind;
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(function () { t.className = "toast" + (isError ? " err" : ""); }, 2200);
+    toast.timer = setTimeout(function () { t.className = "toast" + kind; }, 2200);
   }
   function showError(msg) { $("error-text").textContent = msg; $("error").classList.add("show"); }
   function hideError() { $("error").classList.remove("show"); }
@@ -818,6 +845,7 @@
       return (b.is_priority ? 1 : 0) - (a.is_priority ? 1 : 0);
     }).forEach(function (t) {
       var done = t.status === "Done";
+      var waiting = !done && isPendingProof(t.id);
       var row = el("div", "mission" + (done ? " done" : ""));
       row.appendChild(el("div", "shock"));
       row.appendChild(t.is_priority ? el("span", "badge", "[!]") : el("span", "dot"));
@@ -825,16 +853,17 @@
       body.appendChild(el("div", "name", t.name));
       var meta = el("div", "meta");
       meta.appendChild(icon("i-clock", "sm"));
-      meta.appendChild(document.createTextNode(num(t.mins) + " daq · " + (done ? "bajarildi" : t.status || "kutilmoqda")));
+      meta.appendChild(document.createTextNode(num(t.mins) + " daq · " + (done ? "bajarildi" : waiting ? "🛡 dalil kutilmoqda" : t.status || "kutilmoqda")));
+      if (waiting) meta.classList.add("proof");
       body.appendChild(meta);
       row.appendChild(body);
       if (done) {
         row.appendChild(icon("i-check", "done-mark"));
       } else {
-        var btn = el("button", "done-btn");
+        var btn = el("button", "done-btn" + (waiting ? " wait" : ""));
         btn.type = "button";
-        btn.appendChild(icon("i-check"));
-        btn.appendChild(document.createTextNode("Bajarildi"));
+        btn.appendChild(icon(waiting ? "i-shield" : "i-check"));
+        btn.appendChild(document.createTextNode(waiting ? "Qayta tekshir" : "Bajarildi"));
         btn.addEventListener("click", function () { completeTask(t, row, btn); });
         row.appendChild(btn);
       }
@@ -842,27 +871,77 @@
     });
   }
 
+  // ------------------------------------------------------------------ anti-cheat (Nazoratchi)
+  function sameId(a, b) { return !!a && !!b && String(a).replace(/-/g, "").toLowerCase() === String(b).replace(/-/g, "").toLowerCase(); }
+  function isPendingProof(id) {
+    var p = state.data && state.data.pending_proof;
+    return !!(p && sameId(p.task_id, id));
+  }
+  // Shows the proof request (or a rejection) under the missions. `info` comes from POST /complete;
+  // without it, the server-side pending_proof from /api/dashboard keeps the request visible after a reload.
+  function renderProof(d) {
+    var box = $("proof-box"), info = state.proof, pending = d && d.pending_proof;
+    if (info && info.status === "proof_required" && !(pending && sameId(pending.task_id, info.task_id))) info = state.proof = null;
+    if (!info && !pending) { box.classList.remove("show"); return; }
+    var rejected = !!(info && info.status === "rejected");
+    box.className = "proof-box show" + (rejected ? " rej" : "");
+    $("proof-head").textContent = rejected ? "NAZORATCHI · RAD ETILDI" : "NAZORATCHI · DALIL KERAK";
+    $("proof-task").textContent = (info && info.task_name) || (pending && pending.task_title) || "";
+    var hasNums = !!(info && typeof info.required_mins === "number" && info.required_mins > 0 && !rejected);
+    $("proof-meter").style.display = hasNums ? "" : "none";
+    $("proof-nums").textContent = hasNums ? "Telemetriya: " + num(info.logged_mins) + " / " + info.required_mins + " daq" : "";
+    if (hasNums) $("proof-fill").style.width = Math.min(100, Math.round(100 * num(info.logged_mins) / info.required_mins)) + "%";
+    $("proof-msg").textContent = (info && info.message) ||
+      "Bu vazifa uchun dalil kutilmoqda. Telegram'dagi botga rasm, ovozli xabar yoki aniq qisqa mazmun yuboring.";
+    $("proof-go").style.display = rejected ? "none" : "";
+  }
+  function goSendProof() {
+    haptic("select");
+    if (tg && tg.initData) { try { tg.close(); return; } catch (e) { /* fall through */ } }
+    toast("Telegram'dagi botga dalil yuboring");
+  }
+
   // Mission Complete Surge: emerald shockwave + floating indicator + haptic, then the reactor ring updates.
+  // The server's anti-cheat gate decides first: without enough telemetry the task is NOT completed.
   function completeTask(task, row, btn) {
     if (btn.disabled) return;
     haptic("medium");
     btn.disabled = true;
     var before = state.data || {};
     api("api/tasks/" + encodeURIComponent(task.id) + "/complete", "POST").then(function (res) {
+      if (res && res.ok === false) {
+        btn.disabled = false;
+        state.proof = { status: res.status, task_id: res.task_id || task.id, task_name: task.name, message: res.message,
+          logged_mins: res.logged_mins, required_mins: res.required_mins };
+        if (res.status === "proof_required" && state.data) {
+          state.data.pending_proof = { task_id: res.task_id || task.id, task_title: task.name, goal: res.goal };
+        }
+        haptic(res.status === "rejected" ? "error" : "warning");
+        renderMissions((state.data && state.data.today && state.data.today.tasks) || []);
+        renderProof(state.data);
+        // Vertical window scroll only: scrollIntoView would also scroll the clipped card sideways.
+        var top = $("proof-box").getBoundingClientRect().top + window.pageYOffset - window.innerHeight / 3;
+        try { window.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? "auto" : "smooth" }); } catch (e) { window.scrollTo(0, Math.max(0, top)); }
+        toast(res.status === "rejected" ? "Rad etildi" : "Dalil kerak — Telegram'ga yuboring", res.status === "rejected" ? true : "warn");
+        return;
+      }
+      state.proof = null;
       try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("success"); } catch (e) { /* ignore */ }
+      var reward = res.verification && typeof res.verification.reward === "number" ? res.verification.reward : 0;
       var delta = (typeof res.balance === "number" && typeof before.balance === "number") ? res.balance - before.balance : 0;
-      // Show the real effect: tokens only if the balance actually grew (completing a task earns none by itself).
-      var label = delta > 0 ? "+" + delta + " TOKEN"
+      var label = reward > 0 ? "+" + reward + " TOKEN"
+        : delta > 0 ? "+" + delta + " TOKEN"
         : (before.locked === true && res.locked === false) ? "QULF OCHILDI"
         : "+1 MISSIYA";
       row.classList.add("done", "surge");
       row.appendChild(el("span", "floater", label));
-      toast("Missiya yakunlandi: " + task.name);
+      toast("Missiya tasdiqlandi: " + task.name);
       setTimeout(function () { if (res && res.today) applyData(res); else load(); }, 430);
     }).catch(function (err) {
       haptic("error");
       btn.disabled = false;
-      toast(err.message === "AUTH" ? "Kirish rad etildi" : "Notion yangilanmadi — qayta urinib ko'ring", true);
+      if (err.message === "HTTP 404") { toast("Vazifa bugungi ro'yxatda yo'q — yangilanmoqda", true); load(); return; }
+      toast(err.message === "AUTH" ? "Kirish rad etildi" : "Tekshiruv bajarilmadi — qayta urinib ko'ring", true);
     });
   }
 
@@ -910,6 +989,7 @@
     renderReactor(d.balance);
     renderKpis(t);
     renderMissions(t.tasks || []);
+    renderProof(d);
     renderDonut(t);
   }
 
@@ -1182,6 +1262,7 @@
   $("refresh").addEventListener("click", function () { load(true); });
   $("retry").addEventListener("click", function () { load(true); });
   $("exit").addEventListener("click", exitToFocus);
+  $("proof-go").addEventListener("click", goSendProof);
   var onLayout = function () {
     staggerCards();
     renderVisible();

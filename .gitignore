@@ -6,3 +6,6 @@ __pycache__/
 *.sqlite3
 *.log
 prayer_cache.json
+
+# local runtime data (never commit)
+data/webapp_url.txt

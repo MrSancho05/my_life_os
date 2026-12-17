@@ -14,6 +14,7 @@ from apscheduler.triggers.date import DateTrigger
 from dotenv import load_dotenv
 from google import genai
 
+import anti_cheat
 import routines
 from ai_service import generate_ai_response
 from notion_service import (
@@ -220,12 +221,18 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
     bus = metrics.get("commute_bus_mins", 0)
 
     streak_word = "davom etmoqda" if streak and streak["current_streak"] else "yo'q"
+    try:
+        rejected = await asyncio.to_thread(anti_cheat.rejected_today, token_day(now))
+    except Exception:
+        log.exception("reading verification_log failed")
+        rejected = 0
     verdict = await _deep_text(
         ai_client,
         "Sen qattiqqo'l, lekin adolatli shaxsiy hayot strategisan. Kun yakuni: "
         f"bajarildi {len(done)}, bajarilmadi {len(unfinished)}, tasdiqlangan fokus {focus_mins} daq, "
         f"chalg'ish {distract_mins} daq, yo'l {walking + bus} daq, jazo -{penalty} daq, "
-        f"token balansi {balance} daq, strek {streak_word}. "
+        f"token balansi {balance} daq, strek {streak_word}, "
+        f"anti-cheat: rad etilgan dalillar {rejected} ta. "
         "O'zbek tilida 2 gapli aniq hukm va ertangi kun uchun bitta ko'rsatma yoz. Markdown ishlatma.",
     )
     if not verdict:
@@ -256,6 +263,7 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
         f"🚶 Yo'l: {walking + bus} daq (piyoda {walking}, avtobus {bus})",
         f"➖ Jazo: -{penalty} daq" if penalty else "➖ Jazo: yo'q",
         f"💰 Token balansi: {balance} daq",
+        f"🛡 Nazoratchi: bugun {rejected} ta dalil rad etildi" if rejected else "🛡 Nazoratchi: rad etilgan dalil yo'q",
         "",
     ]
     report.extend(_streak_lines(streak))
