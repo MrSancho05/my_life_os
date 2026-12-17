@@ -1,0 +1,56 @@
+name: Verify and Deploy LifeOS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify syntax and tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.9
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - name: Check Python syntax
+        run: python -m compileall -q .
+
+      - name: Run pytest (if tests exist)
+        run: |
+          if [ -d "tests" ] || ls test_*.py >/dev/null 2>&1; then
+            pip install -q pytest
+            if [ -f requirements.txt ]; then pip install -q -r requirements.txt; fi
+            pytest -q
+          else
+            echo "Test fayllari topilmadi, sintaksis tekshiruvi muvaffaqiyatli o'tdi."
+          fi
+
+  deploy:
+    name: Deploy to Oracle Server
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script: |
+            set -e
+            cd /home/opc/life_os_bot
+            git pull --ff-only origin main
+            if [ -f venv/bin/pip ] && [ -f requirements.txt ]; then
+              venv/bin/pip install -q -r requirements.txt
+            fi
+            sudo systemctl restart life_os_bot
+            sleep 3
+            systemctl is-active --quiet life_os_bot
+            echo "LIFE_OS_BOT_ACTIVE"
