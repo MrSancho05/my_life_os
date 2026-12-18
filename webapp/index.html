@@ -2,1279 +2,448 @@
 <html lang="uz">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
-<meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#05070c">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<title>Life OS — Tactical Command Center</title>
+<meta name="theme-color" content="#0b0e14">
+<meta name="referrer" content="no-referrer">
+<title>Life OS</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;700;800;900&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
 <style>
   :root {
-    --bg: #05070c;
-    --panel: rgba(13, 18, 30, 0.62);
-    --panel-2: rgba(21, 28, 44, 0.66);
-    --line: rgba(148, 163, 184, 0.13);
-    --text: #e6edf6;
-    --muted: #7a879c;
-    --cyan: #00f5d4;
-    --emerald: #10b981;
-    --amber: #f59e0b;
-    --crimson: #ef4444;
-    --violet: #8b5cf6;
-    --sky: #38bdf8;
-    --slate: #64748b;
-    --hud: "Orbitron", "JetBrains Mono", ui-monospace, monospace;
-    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    --ease: cubic-bezier(.2, .9, .25, 1);
-    --gap: 12px;
+    --bg: #0b0e14; --card: #141923; --line: #232a38; --text: #e6e9ef; --muted: #8b95a7;
+    --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; --accent: #5eead4;
+    --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
-  *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-
-  /* ---------- 100% full viewport on every screen ---------- */
-  html, body {
-    margin: 0;
-    padding: 0;
-    width: 100vw;
-    min-height: 100dvh;
-    background: #05070c;
-    overflow-x: hidden;
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font: 400 15px/1.45 var(--sans); }
+  body { overflow-x: hidden; }
+  .app {
+    min-height: 100dvh; width: 100%; max-width: 760px; margin: 0 auto;
+    padding: max(14px, env(safe-area-inset-top), calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px))) 14px
+             calc(84px + env(safe-area-inset-bottom));
   }
-  body {
-    padding-top: max(12px, env(safe-area-inset-top));
-    padding-bottom: max(88px, env(safe-area-inset-bottom));
-    /* Telegram fullscreen: stay below Telegram's own floating controls (Bot API 8.0 CSS variables). */
-    padding-top: max(12px, env(safe-area-inset-top), calc(var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)));
-    padding-left: max(12px, env(safe-area-inset-left));
-    padding-right: max(12px, env(safe-area-inset-right));
-    color: var(--text);
-    font-family: var(--sans);
-    font-size: 15px;
-    background-image:
-      radial-gradient(1100px 600px at 90% -15%, rgba(0, 245, 212, 0.09), transparent 60%),
-      radial-gradient(800px 600px at -15% 35%, rgba(139, 92, 246, 0.09), transparent 60%),
-      linear-gradient(rgba(148, 163, 184, 0.032) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(148, 163, 184, 0.032) 1px, transparent 1px);
-    background-size: auto, auto, 32px 32px, 32px 32px;
-    background-attachment: fixed;
-    -webkit-font-smoothing: antialiased;
-  }
-  .sprite { position: absolute; width: 0; height: 0; overflow: hidden; } /* not display:none: keeps gradients alive */
-  .app { width: 100%; max-width: 1600px; margin: 0 auto; }
-  .mono { font-family: var(--mono); }
-  .muted { color: var(--muted); }
+  .tab { display: none; } .tab.active { display: block; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  h2 { margin: 0 0 12px; font-size: 12px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
 
-  /* ---------- SVG icon system ---------- */
-  .ico { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
-    filter: drop-shadow(0 0 5px currentColor); }
-  .ico.sm { width: 16px; height: 16px; }
-  .ico.lg { width: 28px; height: 28px; }
-  .ico.xl { width: 44px; height: 44px; stroke-width: 1.6; }
-  .ico.c-cyan { color: var(--cyan); } .ico.c-emerald { color: var(--emerald); } .ico.c-amber { color: var(--amber); }
-  .ico.c-crimson { color: var(--crimson); } .ico.c-violet { color: var(--violet); } .ico.c-sky { color: var(--sky); }
+  /* status */
+  .status { display: flex; align-items: center; gap: 12px; }
+  .status .main { flex: 1; min-width: 0; }
+  .pill { display: inline-block; padding: 3px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: .06em;
+    border: 1px solid var(--line); }
+  .pill.open { color: var(--ok); border-color: rgba(74, 222, 128, .45); background: rgba(74, 222, 128, .08); }
+  .pill.locked { color: var(--bad); border-color: rgba(248, 113, 113, .5); background: rgba(248, 113, 113, .08); }
+  .reason { margin-top: 6px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .balance { text-align: right; } .balance b { display: block; font-size: 30px; line-height: 1; font-weight: 700; }
+  .balance span { font-size: 11px; color: var(--muted); }
+  .icon-btn { width: 40px; height: 40px; flex: none; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--text);
+    display: grid; place-items: center; cursor: pointer; }
+  .icon-btn svg { width: 18px; height: 18px; } .icon-btn.spin svg { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* ---------- header ---------- */
-  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: var(--gap); }
-  .brand { min-width: 0; flex: 1 1 auto; overflow: hidden; }
-  #synced { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .head-actions { flex: none; }
-  .brand h1 { margin: 0; font: 900 18px var(--hud); letter-spacing: 0.08em; white-space: nowrap; }
-  .brand h1 b { color: var(--cyan); text-shadow: 0 0 14px rgba(0, 245, 212, 0.6); }
-  .brand small { display: flex; align-items: center; gap: 6px; font: 500 10.5px var(--mono); color: var(--muted); letter-spacing: 0.08em; margin-top: 3px; white-space: nowrap; }
-  .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 8px var(--emerald); animation: blink 2s ease-in-out infinite; }
-  .head-actions { display: flex; gap: 8px; align-items: center; flex: none; }
-  .icon-btn { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 13px; border: 1px solid var(--line);
-    background: var(--panel-2); color: var(--cyan); cursor: pointer; transition: transform .2s var(--ease), border-color .25s; }
-  .icon-btn:active { transform: scale(0.92); }
-  .icon-btn.spin .ico { animation: rotate .6s linear infinite; }
-  .exit-btn { display: inline-flex; align-items: center; gap: 8px; height: 42px; padding: 0 14px; border-radius: 13px; cursor: pointer;
-    font: 800 12px var(--hud); letter-spacing: 0.08em; color: #04130f; border: none; white-space: nowrap;
-    background: linear-gradient(135deg, var(--cyan), var(--emerald)); box-shadow: 0 0 18px rgba(0, 245, 212, 0.4);
-    transition: transform .2s var(--ease), box-shadow .25s; }
-  .exit-btn .ico { filter: none; stroke-width: 2.2; }
-  .exit-btn:active { transform: scale(0.95); }
-  @media (max-width: 370px) { .exit-btn span { display: none; } .exit-btn { padding: 0 12px; } .brand h1 { font-size: 16px; } }
+  /* 3 numbers */
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px; min-width: 0; }
+  .stat b { display: block; font-size: 24px; font-weight: 700; line-height: 1.1; }
+  .stat .l { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .stat .s { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .stat.bad b { color: var(--bad); }
 
-  /* ---------- alerts ---------- */
-  .alert { display: none; border-radius: 14px; padding: 12px 14px; margin-bottom: var(--gap); font-size: 13.5px; line-height: 1.45;
-    border: 1px solid rgba(239, 68, 68, 0.55); background: rgba(127, 29, 29, 0.35); align-items: center; gap: 10px; }
-  .alert.show { display: flex; }
-  .alert.warn { border-color: rgba(245, 158, 11, 0.5); background: rgba(120, 53, 15, 0.3); }
-  .alert > span { flex: 1; }
-  .alert button { font: 700 12px var(--sans); color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; cursor: pointer; }
+  /* single focus */
+  .task-name { font-size: 18px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+  .badge { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 6px; font-size: 12px; font-weight: 700;
+    color: #1a1305; background: var(--warn); vertical-align: 2px; }
+  .task-meta { margin-top: 6px; font-size: 13px; color: var(--muted); }
+  .btn { margin-top: 14px; width: 100%; height: 46px; border: 0; border-radius: 12px; cursor: pointer; font: 600 15px var(--sans);
+    color: #04201c; background: var(--accent); }
+  .btn:disabled { opacity: .55; cursor: default; } .btn.alt { color: #1a1305; background: var(--warn); }
+  .queue { margin-top: 12px; font-size: 13px; color: var(--muted); }
+  .empty { color: var(--muted); padding: 6px 0; }
+  .proof { margin-top: 12px; padding: 12px; border-radius: 12px; border: 1px solid rgba(251, 191, 36, .45); background: rgba(251, 191, 36, .07); }
+  .proof.rej { border-color: rgba(248, 113, 113, .5); background: rgba(248, 113, 113, .07); }
+  .proof .msg { font-size: 13.5px; white-space: pre-line; overflow-wrap: anywhere; }
+  .meter { height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; margin: 0 0 4px; }
+  .meter i { display: block; height: 100%; background: var(--warn); border-radius: 6px; }
 
-  /* ---------- grid: single column on phones, bento command grid from 900px ---------- */
-  main { display: block; }
-  .tab { display: none; }
-  .tab.active { display: block; }
-  .tab.active > .card { animation: boot .4s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms); }
-  @media (min-width: 900px) {
-    :root { --gap: 14px; }
-    body { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
-    main { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--gap); grid-auto-flow: row dense; align-items: stretch; }
-    .tab, .tab.active { display: contents; }
-    .tab > .card { margin: 0; animation: boot .4s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms); }
-    nav { display: none !important; }
-    .s-status { grid-column: span 12; }
-    .s-reactor { grid-column: span 5; } .s-missions { grid-column: span 7; } .s-donut { grid-column: span 5; }
-    .s-goals { grid-column: span 7; } .s-apps { grid-column: span 7; } .s-commute { grid-column: span 5; }
-    .s-trend { grid-column: span 12; }
-    .s-hero, .s-rules, .s-heat { grid-column: span 4; }
-  }
-  @media (min-width: 1280px) {
-    .s-reactor { grid-column: span 4; } .s-missions { grid-column: span 5; } .s-donut { grid-column: span 3; }
-    .s-goals { grid-column: span 7; } .s-apps { grid-column: span 5; }
-    .s-trend { grid-column: span 8; } .s-commute { grid-column: span 4; }
-  }
+  /* devices */
+  .dev { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 14px; }
+  .dev + .dev { border-top: 1px solid var(--line); }
+  .dev .dot { width: 9px; height: 9px; border-radius: 50%; background: #475066; flex: none; }
+  .dev .dot.ok { background: var(--ok); } .dev .dot.warn { background: var(--warn); }
+  .dev .name { flex: 1; } .dev .ago { color: var(--muted); font-size: 13px; }
 
-  /* ---------- cards ---------- */
-  .card {
-    position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 18px;
-    padding: 16px; margin-bottom: var(--gap); overflow: hidden; overflow: clip; /* clip: never scrollable, even by focus or scrollIntoView */
-    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 14px 34px rgba(0, 0, 0, 0.38);
-  }
-  /* corner brackets */
-  .card::before { content: ""; position: absolute; inset: 7px; pointer-events: none; opacity: .55;
-    background:
-      linear-gradient(var(--cyan), var(--cyan)) top left / 14px 2px no-repeat,
-      linear-gradient(var(--cyan), var(--cyan)) top left / 2px 14px no-repeat,
-      linear-gradient(var(--cyan), var(--cyan)) bottom right / 14px 2px no-repeat,
-      linear-gradient(var(--cyan), var(--cyan)) bottom right / 2px 14px no-repeat; }
-  /* cyber-border shimmer sweep on boot */
-  .card::after { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
-    background: linear-gradient(105deg, transparent 35%, rgba(0, 245, 212, 0.16) 50%, transparent 65%);
-    transform: translateX(-110%); animation: sweep .45s var(--ease) both; animation-delay: calc(var(--i, 0) * 45ms + 120ms); }
-  .card-title { display: flex; align-items: center; gap: 8px; font: 700 10.5px var(--hud); letter-spacing: 0.18em;
-    text-transform: uppercase; color: var(--muted); margin: 0 0 14px; }
-  .card-title .ico { color: var(--cyan); }
-  .card-title > .t { flex: 1; min-width: 0; }
-  .chip { font: 600 10px var(--mono); letter-spacing: 0.06em; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line);
-    color: var(--muted); background: rgba(255, 255, 255, 0.03); white-space: nowrap; text-transform: none; }
-
-  /* ---------- security gate banner ---------- */
-  .status { display: flex; align-items: center; gap: 14px; border-width: 1.5px; transition: border-color .3s; }
-  .status .gate { width: 56px; height: 56px; border-radius: 16px; display: grid; place-items: center; flex: none;
-    background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); }
-  .status .txt { flex: 1; min-width: 0; }
-  .status .head { font: 900 15px var(--hud); letter-spacing: 0.1em; }
-  .status .sub { margin-top: 5px; font-size: 13.5px; color: #cbd5e1; line-height: 1.4; word-break: break-word; }
-  .status .directive { margin-top: 7px; font: 600 12px var(--mono); display: flex; gap: 6px; align-items: flex-start; }
-  .status .directive .ico { margin-top: 1px; }
-  .status.locked { border-color: var(--crimson); }
-  .status.locked .head { color: #fca5a5; text-shadow: 0 0 14px rgba(239, 68, 68, 0.6); }
-  .status.locked .directive { color: #fca5a5; }
-  .status.locked .gate { border-color: rgba(239, 68, 68, 0.5); color: var(--crimson); }
-  .status.open { border-color: var(--emerald); box-shadow: 0 0 26px rgba(16, 185, 129, 0.25), inset 0 0 22px rgba(16, 185, 129, 0.07); }
-  .status.open .head { color: #6ee7b7; text-shadow: 0 0 14px rgba(16, 185, 129, 0.6); }
-  .status.open .directive { color: #6ee7b7; }
-  .status.open .gate { border-color: rgba(16, 185, 129, 0.5); color: var(--emerald); }
-  .status.unknown .head, .status.unknown .gate { color: var(--amber); }
-  .status .pulse { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
-    box-shadow: 0 0 30px 4px rgba(239, 68, 68, 0.5), inset 0 0 26px rgba(239, 68, 68, 0.18); }
-  .status.locked .pulse { animation: pulse 1.6s ease-in-out infinite; }
-  .rank { flex: none; text-align: center; padding: 8px 12px; border-radius: 14px; border: 1px solid rgba(245, 158, 11, 0.45);
-    background: linear-gradient(180deg, rgba(245, 158, 11, 0.12), rgba(245, 158, 11, 0.03)); color: var(--amber); }
-  .rank .r-name { font: 900 11.5px var(--hud); letter-spacing: 0.12em; margin-top: 3px; white-space: nowrap; }
-  .rank .r-sub { font: 500 10px var(--mono); color: var(--muted); margin-top: 2px; white-space: nowrap; }
-  @media (max-width: 560px) {
-    .status { flex-wrap: wrap; }
-    .status .gate { width: 46px; height: 46px; }
-    .rank { order: 3; width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 7px 10px; }
-    .rank .r-name, .rank .r-sub { margin: 0; }
-  }
-
-  /* ---------- token reactor ---------- */
-  .reactor { display: flex; flex-direction: column; align-items: center; }
-  .gauge { position: relative; width: min(230px, 70vw); aspect-ratio: 1; }
-  .gauge svg { width: 100%; height: 100%; overflow: visible; }
-  .gauge .ring-bg { fill: none; stroke: rgba(148, 163, 184, 0.12); stroke-width: 11; }
-  .gauge .arc { fill: none; stroke-width: 11; stroke-linecap: round; transition: stroke-dashoffset .45s var(--ease); }
-  .gauge .reticle { transform-origin: 100px 100px; animation: rotate 14s linear infinite; }
-  .gauge .reticle-rev { transform-origin: 100px 100px; animation: rotate 22s linear infinite reverse; }
-  .gauge .tick { stroke: rgba(148, 163, 184, 0.28); stroke-width: 1.2; }
-  .gauge .tick.major { stroke: rgba(148, 163, 184, 0.6); stroke-width: 2; }
-  .gauge-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
-  .gauge-value { font: 900 42px var(--hud); line-height: 1; letter-spacing: 0.02em; }
-  .gauge-unit { font: 600 11px var(--mono); color: var(--muted); margin-top: 6px; letter-spacing: 0.2em; }
-  .gauge-label { font: 700 9px var(--hud); color: var(--cyan); margin-top: 8px; letter-spacing: 0.28em; opacity: .85; }
-  .glow-cyan { filter: drop-shadow(0 0 7px rgba(0, 245, 212, 0.7)); }
-  .glow-amber { filter: drop-shadow(0 0 7px rgba(245, 158, 11, 0.7)); }
-  .glow-crimson { filter: drop-shadow(0 0 7px rgba(239, 68, 68, 0.75)); }
-  .kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 14px; width: 100%; }
-  .kpi { background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px; padding: 11px 10px; min-width: 0; }
-  .kpi .k-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .kpi .v { font: 800 22px var(--hud); line-height: 1.1; }
-  .kpi .l { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
-  .kpi .s { font: 500 11px var(--mono); color: #a5b4c8; margin-top: 6px; line-height: 1.35; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-  .kpi.focus .v { color: var(--cyan); text-shadow: 0 0 12px rgba(0, 245, 212, 0.35); }
-  .kpi.road .v { color: var(--sky); }
-  .kpi.bad .v { color: var(--crimson); text-shadow: 0 0 12px rgba(239, 68, 68, 0.35); }
-  .kpi.okv .v { color: var(--emerald); }
-
-  /* ---------- missions ---------- */
-  .mission { position: relative; display: flex; align-items: center; gap: 10px; padding: 11px 8px; margin: 0 -8px; border-top: 1px solid var(--line);
-    border-radius: 12px; transition: opacity .3s; }
-  .mission:first-child { border-top-color: transparent; }
-  .mission .badge { font: 800 11px var(--mono); color: #fff; background: linear-gradient(135deg, var(--crimson), var(--amber));
-    border-radius: 7px; padding: 3px 6px; box-shadow: 0 0 12px rgba(239, 68, 68, 0.45); flex: none; }
-  .mission .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--slate); flex: none; margin: 0 9px 0 6px; }
-  .mission .body { flex: 1; min-width: 0; }
-  .mission .name { font-weight: 600; font-size: 14.5px; line-height: 1.3; word-break: break-word; }
-  .mission .meta { font: 500 11.5px var(--mono); color: var(--muted); margin-top: 3px; display: flex; align-items: center; gap: 5px; }
-  .mission.done { opacity: .5; }
-  .mission.done .name { text-decoration: line-through; text-decoration-color: rgba(16, 185, 129, 0.8); }
-  .done-btn { display: inline-flex; align-items: center; gap: 5px; font: 800 12.5px var(--sans); color: #04130f; border: none; border-radius: 11px;
-    padding: 9px 11px; cursor: pointer; white-space: nowrap; flex: none;
-    background: linear-gradient(135deg, var(--cyan), var(--emerald)); box-shadow: 0 0 16px rgba(0, 245, 212, 0.35); transition: transform .2s var(--ease); }
-  .done-btn .ico { filter: none; stroke-width: 2.6; width: 15px; height: 15px; }
-  .done-btn:active { transform: scale(0.93); }
-  .done-btn[disabled] { opacity: .6; }
-  .done-btn.wait { color: #1f1300; background: linear-gradient(135deg, var(--amber), #fbbf24); box-shadow: 0 0 16px rgba(245, 158, 11, 0.35); }
-  .mission .meta.proof { color: var(--amber); }
-  /* anti-cheat: Nazoratchi proof panel */
-  .proof-box { display: none; margin-top: 12px; padding: 12px 13px; border-radius: 14px; border: 1px solid rgba(245, 158, 11, 0.55);
-    background: linear-gradient(135deg, rgba(120, 53, 15, 0.38), rgba(10, 14, 24, 0.6)); animation: boot .35s var(--ease) both; }
-  .proof-box.show { display: block; }
-  .proof-box.rej { border-color: rgba(239, 68, 68, 0.6); background: linear-gradient(135deg, rgba(127, 29, 29, 0.42), rgba(10, 14, 24, 0.6)); }
-  .proof-head { display: flex; align-items: center; gap: 7px; font: 800 11px var(--hud); letter-spacing: .14em; color: var(--amber); }
-  .proof-box.rej .proof-head { color: var(--crimson); }
-  .proof-task { font-weight: 700; font-size: 14px; margin-top: 6px; word-break: break-word; }
-  .proof-meter { height: 7px; border-radius: 6px; background: rgba(148, 163, 184, 0.16); margin: 9px 0 5px; overflow: hidden; }
-  .proof-meter i { display: block; height: 100%; width: 0; border-radius: 6px; background: linear-gradient(90deg, var(--crimson), var(--amber));
-    transition: width .45s var(--ease); }
-  .proof-nums { font: 600 11.5px var(--mono); color: var(--muted); }
-  .proof-msg { font-size: 13px; line-height: 1.5; margin-top: 7px; white-space: pre-line; color: var(--text); }
-  .proof-go { margin-top: 10px; width: 100%; font: 800 12.5px var(--sans); color: #1f1300; border: none; border-radius: 11px; padding: 10px;
-    cursor: pointer; background: linear-gradient(135deg, var(--amber), #fbbf24); box-shadow: 0 0 16px rgba(245, 158, 11, 0.3); }
-  .proof-go:active { transform: scale(0.97); }
-  .done-mark { color: var(--emerald); flex: none; }
-  .shock { position: absolute; inset: 0; border-radius: 12px; pointer-events: none; opacity: 0;
-    background: radial-gradient(circle at var(--x, 85%) 50%, rgba(16, 185, 129, 0.75), rgba(16, 185, 129, 0.18) 45%, transparent 70%); }
-  .mission.surge .shock { animation: shock .45s var(--ease) both; }
-  .mission.surge { box-shadow: inset 0 0 0 1px rgba(16, 185, 129, 0.8); }
-  .floater { position: absolute; right: 18px; top: 6px; font: 900 15px var(--hud); color: #6ee7b7; letter-spacing: 0.06em; pointer-events: none;
-    text-shadow: 0 0 14px rgba(16, 185, 129, 0.9); animation: floatUp .45s var(--ease) both; white-space: nowrap; }
-  .empty-state { text-align: center; color: var(--muted); padding: 18px 6px; font-size: 13.5px; }
-
-  /* ---------- charts ---------- */
+  /* analysis */
+  .streak { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; text-align: center; }
+  .streak b { display: block; font-size: 28px; font-weight: 700; } .streak span { font-size: 12px; color: var(--muted); }
+  .check { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; }
+  .check + .check { border-top: 1px solid var(--line); }
+  .mark { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700;
+    color: var(--bad); border: 1.5px solid var(--bad); }
+  .mark.ok { color: var(--ok); border-color: var(--ok); }
+  .check .t { font-weight: 500; } .check .d { font-size: 13px; color: var(--muted); }
+  .goal + .goal { margin-top: 14px; }
+  .goal .row { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+  .goal .row span:last-child { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .bar { height: 7px; border-radius: 7px; background: var(--line); margin-top: 6px; overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 7px; width: 0; transition: width .35s ease; }
   .chart-box { position: relative; height: 240px; }
-  .chart-box.tall { height: 300px; }
-  .donut-wrap { position: relative; height: 210px; }
-  .donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
-  .donut-center b { font: 900 28px var(--hud); }
-  .donut-center span { font: 600 10px var(--mono); color: var(--muted); letter-spacing: 0.14em; margin-top: 3px; }
-  .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 12px; font-size: 12.5px; color: #cbd5e1; }
-  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 
-  /* ---------- goals ---------- */
-  .goal { padding: 12px 0; border-top: 1px solid var(--line); }
-  .goal:first-child { border-top: none; padding-top: 0; }
-  .goal-head { display: flex; align-items: center; gap: 11px; }
-  .goal-ico { width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; flex: none; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--line); }
-  .goal-mid { min-width: 0; }
-  .goal-name { font-weight: 700; font-size: 14.5px; }
-  .lock-badge { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font: 600 10.5px var(--mono); padding: 2px 7px; border-radius: 6px; border: 1px solid; }
-  .lock-badge .ico { width: 11px; height: 11px; filter: none; stroke-width: 2.2; }
-  .goal-nums { margin-left: auto; text-align: right; flex: none; }
-  .goal-nums b { font: 800 14px var(--hud); }
-  .goal-nums div { font: 500 11px var(--mono); color: var(--muted); margin-top: 3px; }
-  .bar { height: 8px; border-radius: 99px; background: rgba(148, 163, 184, 0.12); overflow: hidden; margin-top: 10px; }
-  .bar > i { display: block; height: 100%; width: 100%; border-radius: 99px; transform-origin: left center; transform: scaleX(0); transition: transform .45s var(--ease); }
-  .goal-foot { display: flex; justify-content: space-between; gap: 8px; font: 500 11px var(--mono); color: var(--muted); margin-top: 6px; }
-  .goal-foot .win { color: var(--emerald); font-weight: 700; }
-  .utility { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); font-size: 12.5px; color: #cbd5e1; }
-  .utility .row { display: flex; align-items: center; gap: 8px; }
-
-  /* ---------- trend ---------- */
-  .seg { display: inline-flex; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
-  .seg button { font: 700 11px var(--hud); letter-spacing: 0.06em; color: var(--muted); background: none; border: none; padding: 7px 12px; border-radius: 9px; cursor: pointer; transition: background .25s, color .25s; }
-  .seg button.active { color: #04130f; background: var(--cyan); box-shadow: 0 0 14px rgba(0, 245, 212, 0.45); }
-  .stats3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
-  .commute-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .commute-split { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(148, 163, 184, 0.12); margin: 12px 0 8px; }
-  .commute-split i { display: block; height: 100%; transition: flex-grow .45s var(--ease); flex: 0 0 auto; }
-
-  /* ---------- streak ---------- */
-  .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: center; }
-  .flame-box { text-align: center; }
-  .flame-ico { width: 64px; height: 64px; color: var(--amber); filter: drop-shadow(0 0 14px rgba(245, 158, 11, 0.85)); animation: flicker 1.2s ease-in-out infinite; transform-origin: 50% 90%; }
-  .flame-ico.cold { color: var(--slate); filter: none; animation: none; }
-  .streak-num { font: 900 52px var(--hud); line-height: 1; margin-top: 4px;
-    background: linear-gradient(180deg, #fde68a, var(--amber) 45%, var(--crimson)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  .streak-cap { font: 700 9.5px var(--hud); color: var(--muted); letter-spacing: 0.2em; margin-top: 6px; }
-  .side-stats { display: flex; flex-direction: column; gap: 8px; }
-  .shields { display: flex; gap: 6px; margin-top: 6px; }
-  .shields .ico { width: 28px; height: 28px; color: var(--sky); transition: opacity .3s, transform .3s var(--ease); }
-  .shields .ico.off { color: var(--slate); filter: none; opacity: .35; }
-  .rule { display: flex; gap: 12px; align-items: center; padding: 11px 0; border-top: 1px solid var(--line); }
-  .rule:first-child { border-top: none; padding-top: 0; }
-  .rule .tick { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; flex: none; }
-  .rule .tick .ico { filter: none; stroke-width: 2.6; width: 15px; height: 15px; }
-  .rule .tick.ok { color: #04130f; background: var(--emerald); box-shadow: 0 0 14px rgba(16, 185, 129, 0.6); }
-  .rule .tick.no { color: var(--crimson); border: 1.5px solid var(--crimson); }
-  .rule .tick.unk { color: var(--amber); border: 1.5px dashed var(--amber); }
-  .rule b { display: block; font-size: 14px; }
-  .rule small { font: 500 11.5px var(--mono); color: var(--muted); }
-  .verdict { margin-top: 10px; font: 600 12px var(--mono); padding: 9px 11px; border-radius: 11px; background: rgba(255, 255, 255, 0.03); border: 1px dashed var(--line); line-height: 1.45; }
-  .heat-wrap { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
-  .heat-days { display: grid; grid-template-rows: repeat(7, 15px); gap: 4px; font: 500 9.5px var(--mono); color: var(--muted); }
-  .heat-days span { line-height: 15px; }
-  .heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 15px); grid-auto-columns: 15px; gap: 4px; }
-  .heat .c { width: 15px; height: 15px; border-radius: 4px; background: rgba(148, 163, 184, 0.10); cursor: pointer; border: none; padding: 0; transition: transform .2s var(--ease); }
-  .heat .c:active { transform: scale(1.3); }
-  .heat .c.perfect { background: var(--emerald); box-shadow: 0 0 8px rgba(16, 185, 129, 0.55); }
-  .heat .c.ok { background: #0f766e; }
-  .heat .c.freeze { background: var(--sky); box-shadow: 0 0 6px rgba(56, 189, 248, 0.5); }
-  .heat .c.missed { background: #991b1b; }
-  .heat .c.pad { visibility: hidden; }
-  .heat .c.sel { outline: 2px solid var(--text); outline-offset: 1px; }
-  .heat .c.today { outline: 1.5px dashed var(--cyan); outline-offset: 1px; }
-  .inspect { margin-top: 10px; min-height: 42px; font: 500 12.5px var(--mono); color: #cbd5e1; padding: 10px 12px; border-radius: 12px;
-    background: rgba(0, 245, 212, 0.05); border: 1px solid rgba(0, 245, 212, 0.18); }
-
-  /* ---------- bottom nav (phones) ---------- */
-  nav {
-    position: fixed; z-index: 20; left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right));
-    bottom: max(10px, env(safe-area-inset-bottom)); height: 66px;
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px; max-width: 640px; margin: 0 auto;
-    background: rgba(8, 11, 19, 0.82); border: 1px solid var(--line); border-radius: 20px;
-    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
-  }
-  nav button { position: relative; background: none; border: none; color: var(--muted); border-radius: 14px; cursor: pointer;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font: 700 10px var(--hud); letter-spacing: 0.06em;
-    transition: color .25s, background .25s; }
-  nav button .ico { filter: none; transition: transform .25s var(--ease); }
-  nav button.active { color: var(--cyan); background: rgba(0, 245, 212, 0.08); }
-  nav button.active .ico { filter: drop-shadow(0 0 6px currentColor); transform: translateY(-1px) scale(1.1); }
-  nav button.active::after { content: ""; position: absolute; top: 3px; width: 24px; height: 3px; border-radius: 3px; background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
-  main::after { content: ""; display: block; height: 12px; }
-
-  .toast { position: fixed; left: 50%; bottom: calc(max(10px, env(safe-area-inset-bottom)) + 80px); z-index: 30; max-width: 90vw;
-    transform: translate(-50%, 16px); opacity: 0; pointer-events: none; transition: transform .3s var(--ease), opacity .3s;
-    background: rgba(16, 185, 129, 0.96); color: #04130f; font: 700 13px var(--sans); padding: 10px 16px; border-radius: 12px; box-shadow: 0 0 22px rgba(16, 185, 129, 0.5); }
-  .toast.show { opacity: 1; transform: translate(-50%, 0); }
-  .toast.err { background: rgba(239, 68, 68, 0.96); color: #fff; box-shadow: 0 0 22px rgba(239, 68, 68, 0.5); }
-  .toast.warn { background: rgba(245, 158, 11, 0.96); color: #1f1300; box-shadow: 0 0 22px rgba(245, 158, 11, 0.45); }
-
-  /* ---------- skeleton ---------- */
-  .skel { position: relative; color: transparent !important; text-shadow: none !important; -webkit-text-fill-color: transparent;
-    background: rgba(148, 163, 184, 0.10) !important; border-radius: 8px; overflow: hidden; }
-  .skel::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%);
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent); animation: shimmer 1s infinite; }
-  .skel-row { height: 46px; margin: 8px 0; }
-
-  @keyframes boot { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-  @keyframes sweep { from { transform: translateX(-110%); } to { transform: translateX(110%); } }
-  @keyframes pulse { 0%, 100% { opacity: .15; } 50% { opacity: 1; } }
-  @keyframes rotate { to { transform: rotate(360deg); } }
-  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
-  @keyframes shimmer { to { transform: translateX(100%); } }
-  @keyframes shock { 0% { opacity: 0; transform: scale(.6); } 35% { opacity: 1; } 100% { opacity: 0; transform: scale(1.15); } }
-  @keyframes floatUp { from { opacity: 0; transform: translateY(6px) scale(.9); } 30% { opacity: 1; } to { opacity: 0; transform: translateY(-34px) scale(1.05); } }
-  @keyframes flicker { 0%, 100% { transform: scale(1) rotate(-1deg); } 33% { transform: scale(1.06, .96) rotate(1.5deg); } 66% { transform: scale(.97, 1.05) rotate(-1.5deg); } }
-  @keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: none; opacity: 1; } }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  /* nav + banner + toast */
+  nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: rgba(11, 14, 20, .96); border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom); }
+  nav .in { display: flex; max-width: 760px; margin: 0 auto; }
+  nav button { flex: 1; height: 58px; border: 0; background: none; color: var(--muted); font: 600 13px var(--sans); cursor: pointer; }
+  nav button.active { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
+  .banner { display: none; margin-bottom: 12px; padding: 11px 14px; border-radius: 12px; font-size: 13.5px;
+    border: 1px solid rgba(248, 113, 113, .5); background: rgba(248, 113, 113, .08); }
+  .banner.show { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+  .banner.warn { border-color: rgba(251, 191, 36, .5); background: rgba(251, 191, 36, .08); }
+  .banner button { border: 1px solid var(--line); background: transparent; color: var(--text); border-radius: 8px; padding: 6px 10px; cursor: pointer; font: 600 12px var(--sans); }
+  .toast { position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom)); transform: translate(-50%, 10px); max-width: 90vw; z-index: 20;
+    padding: 10px 16px; border-radius: 10px; background: #e6e9ef; color: #0b0e14; font-size: 13.5px; font-weight: 600; opacity: 0; pointer-events: none;
+    transition: opacity .2s, transform .2s; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); } .toast.err { background: var(--bad); } .toast.warn { background: var(--warn); }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
-<body class="loading">
-
-<!-- ======================= SVG icon library (currentColor + gradients) ======================= -->
-<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <linearGradient id="grad-cyan" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00f5d4"/><stop offset="1" stop-color="#10b981"/></linearGradient>
-    <linearGradient id="grad-amber" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fde68a"/><stop offset="1" stop-color="#f59e0b"/></linearGradient>
-    <linearGradient id="grad-crimson" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fca5a5"/><stop offset="1" stop-color="#b91c1c"/></linearGradient>
-    <linearGradient id="grad-flame" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ef4444"/><stop offset=".55" stop-color="#f59e0b"/><stop offset="1" stop-color="#fde68a"/></linearGradient>
-  </defs>
-  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/></symbol>
-  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.2"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></symbol>
-  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12.5h4.2l2.6-7 4.4 14 2.8-7H22"/><circle cx="22" cy="12.5" r=".6"/></symbol>
-  <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 22c4 0 7-2.8 7-6.9 0-4.6-4.1-6.8-5-12.1-2.6 1.9-5.6 5.4-5.6 8.7-.9-.7-1.5-1.8-1.6-3C5.4 10.6 5 12.9 5 15.1 5 19.2 8 22 12 22z"/><path d="M12 22c-2 0-3.4-1.4-3.4-3.3 0-2.1 1.8-3.1 2.4-5.2 1.6 1 4.4 3 4.4 5.4 0 1.8-1.4 3.1-3.4 3.1z"/></symbol>
-  <symbol id="i-flame-fill" viewBox="0 0 24 24"><path fill="url(#grad-flame)" stroke="none" d="M12 22c4 0 7-2.8 7-6.9 0-4.6-4.1-6.8-5-12.1-2.6 1.9-5.6 5.4-5.6 8.7-.9-.7-1.5-1.8-1.6-3C5.4 10.6 5 12.9 5 15.1 5 19.2 8 22 12 22z"/><path fill="#fff7d6" stroke="none" opacity=".85" d="M12 22c-2 0-3.4-1.4-3.4-3.3 0-2.1 1.8-3.1 2.4-5.2 1.6 1 4.4 3 4.4 5.4 0 1.8-1.4 3.1-3.4 3.1z"/></symbol>
-  <symbol id="i-vault-lock" viewBox="0 0 24 24"><path d="M12 2.2 4 5.2v6.1c0 5 3.4 9 8 10.5 4.6-1.5 8-5.5 8-10.5V5.2l-8-3z"/><rect x="8.6" y="11" width="6.8" height="5.4" rx="1.2"/><path d="M10 11V9.3a2 2 0 0 1 4 0V11"/><path d="M12 13.2v1.2"/></symbol>
-  <symbol id="i-vault-open" viewBox="0 0 24 24"><path d="M12 2.2 4 5.2v6.1c0 5 3.4 9 8 10.5 4.6-1.5 8-5.5 8-10.5V5.2l-8-3z"/><rect x="8.6" y="11" width="6.8" height="5.4" rx="1.2"/><path d="M10 11V9.3a2 2 0 0 1 3.7-1.1"/><path d="m10.6 13.6 1 1 1.9-1.9"/></symbol>
-  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20.5h20L12 3z"/><path d="M12 10v4.5M12 17.5v.2"/></symbol>
-  <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 4.2a3 3 0 0 0-3.3 2.4A3.2 3.2 0 0 0 4 11.5a3.2 3.2 0 0 0 1.2 4.9 3 3 0 0 0 4.3 3.3V4.2z"/><path d="M14.5 4.2a3 3 0 0 1 3.3 2.4 3.2 3.2 0 0 1 2.2 4.9 3.2 3.2 0 0 1-1.2 4.9 3 3 0 0 1-4.3 3.3V4.2z"/><path d="m11 10.5-1.6 1.5 1.6 1.5M13 10.5l1.6 1.5-1.6 1.5"/></symbol>
-  <symbol id="i-crescent" viewBox="0 0 24 24"><path d="M12 2.2 4 5.2v6.1c0 5 3.4 9 8 10.5 4.6-1.5 8-5.5 8-10.5V5.2l-8-3z"/><path d="M13.6 7.6a4.3 4.3 0 1 0 2.2 7.8 3.4 3.4 0 1 1-2.2-7.8z"/><path d="m16.2 9.2.4.9.9.1-.7.6.2.9-.8-.5-.8.5.2-.9-.7-.6.9-.1z" stroke-width="1.1"/></symbol>
-  <symbol id="i-scroll" viewBox="0 0 24 24"><path d="M7 4h10.5A2.5 2.5 0 0 1 20 6.5V17a3 3 0 0 1-3 3H8.5"/><path d="M7 4a2.5 2.5 0 0 0-2.5 2.5V8H7"/><path d="M7 4v13.5A2.5 2.5 0 0 1 4.5 20 2.5 2.5 0 0 0 7 22.5h10"/><path d="M10 9.5h6.5M10 12.5h6.5M10 15.5h4"/></symbol>
-  <symbol id="i-crest" viewBox="0 0 24 24"><path d="m2 9 10-5 10 5-10 5-10-5z"/><path d="M6 11v5c0 1.6 2.7 3.2 6 3.2s6-1.6 6-3.2v-5"/><path d="M22 9v6.5"/><circle cx="22" cy="17" r=".9"/></symbol>
-  <symbol id="i-signal" viewBox="0 0 24 24"><path d="M2 12c1.7-4.5 3.3-4.5 5 0s3.3 4.5 5 0 3.3-4.5 5 0 3.3 4.5 5 0"/><path d="M5 5.5a10 10 0 0 1 14 0M8 8.2a6 6 0 0 1 8 0"/></symbol>
-  <symbol id="i-walk" viewBox="0 0 24 24"><circle cx="13.5" cy="4" r="1.8"/><path d="m9 21 2.3-6.2 3.2 3V21"/><path d="m7.5 12.2 3-3.7 3.2 1 2 3.2 2.8 1"/><path d="m10.5 8.5-1 6.3"/></symbol>
-  <symbol id="i-bus" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 10.5h16M8 21v-3M16 21v-3M9.5 6h5"/><circle cx="8" cy="14.3" r=".9"/><circle cx="16" cy="14.3" r=".9"/></symbol>
-  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11.5A8 8 0 1 1 17.6 6"/><path d="M20 3.5V9h-5.5"/></symbol>
-  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4.5 12.5 4.8 4.8L19.5 7"/></symbol>
-  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-  <symbol id="i-swords" viewBox="0 0 24 24"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6M16 16l4 4M19 21l2-2"/><path d="M14.5 6.5 18 3h3v3l-3.5 3.5"/><path d="m5 14 4 4M7 17l-3 3M3 19l2 2"/></symbol>
-  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.2 4 5.2v6.1c0 5 3.4 9 8 10.5 4.6-1.5 8-5.5 8-10.5V5.2l-8-3z"/><path d="M12 7.5v9M8.2 9.7l7.6 4.6M15.8 9.7l-7.6 4.6"/></symbol>
-  <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0V4z"/><path d="M8 6H5a3 3 0 0 0 3.2 4M16 6h3a3 3 0 0 1-3.2 4M12 13v4M8.5 21h7M10 17h4v4h-4z"/></symbol>
-  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></symbol>
-  <symbol id="i-chevrons" viewBox="0 0 24 24"><path d="m5 19 7-5 7 5M5 14l7-5 7 5M5 9l7-5 7 5"/></symbol>
-  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0 5 5L22 13.6 13.6 22l-2.3-2.3a4 4 0 0 0-5-5L4 12.4 6.3 10a4 4 0 0 0 5-5L13.6 2.4z" transform="scale(.9) translate(1.3 1.3)"/></symbol>
-  <symbol id="i-apps" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
-  <symbol id="i-grid" viewBox="0 0 24 24"><path d="M3 3h18v18H3z"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/></symbol>
-  <symbol id="i-donut" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 3v5M19.8 16.5l-4.3-2.5"/></symbol>
-</svg>
-
+<body>
 <div class="app">
-  <header>
-    <div class="brand">
-      <h1>LIFE<b>//</b>OS</h1>
-      <small><span class="live-dot"></span><span id="synced">TIZIM YUKLANMOQDA…</span></small>
+  <div class="banner" id="banner"><span id="banner-text"></span><button type="button" id="retry">Qayta urinish</button></div>
+
+  <section class="tab active" id="tab-today">
+    <div class="card status">
+      <div class="main">
+        <span class="pill" id="pill">YUKLANMOQDA</span>
+        <div class="reason" id="reason">—</div>
+      </div>
+      <div class="balance"><b id="balance">–</b><span>token · daq</span></div>
+      <button class="icon-btn" id="refresh" type="button" aria-label="Yangilash">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+      </button>
     </div>
-    <div class="head-actions">
-      <button class="icon-btn" id="refresh" type="button" aria-label="Yangilash"><svg class="ico"><use href="#i-refresh"/></svg></button>
-      <button class="exit-btn" id="exit" type="button"><svg class="ico"><use href="#i-swords"/></svg><span>FOKUSGA QAYTISH</span></button>
+
+    <div class="stats">
+      <div class="stat"><b id="n-focus">–</b><div class="l">Fokus</div><div class="s">daqiqa</div></div>
+      <div class="stat"><b id="n-road">–</b><div class="l">Yo'l</div><div class="s" id="n-road-sub">Piyoda – · Avtobus –</div></div>
+      <div class="stat" id="stat-dis"><b id="n-dis">–</b><div class="l">Chalg'ish</div><div class="s" id="n-dis-sub">daqiqa</div></div>
     </div>
-  </header>
 
-  <div class="alert" id="error"><svg class="ico c-crimson"><use href="#i-alert"/></svg><span id="error-text"></span><button type="button" id="retry">Qayta urinish</button></div>
-  <div class="alert warn" id="partial"><svg class="ico c-amber"><use href="#i-alert"/></svg><span id="partial-text"></span></div>
+    <div class="card" id="focus-card">
+      <h2>Hozirgi vazifa</h2>
+      <div id="focus"><div class="empty">Yuklanmoqda…</div></div>
+    </div>
 
-  <main id="grid">
-    <!-- ======================= ASOSIY (Command Deck) ======================= -->
-    <section class="tab active" id="tab-home">
-      <div class="card status s-status" id="status">
-        <div class="pulse"></div>
-        <div class="gate" id="gate"><svg class="ico xl"><use id="gate-icon" href="#i-vault-open"/></svg></div>
-        <div class="txt">
-          <div class="head skel" id="status-head">JANGOVAR REJIM — OCHIQ</div>
-          <div class="sub skel" id="status-sub">Holat yuklanmoqda…</div>
-          <div class="directive skel" id="directive"><svg class="ico sm"><use href="#i-bolt"/></svg><span id="directive-text">Buyruq kutilmoqda…</span></div>
-        </div>
-        <div class="rank" id="rank">
-          <svg class="ico"><use href="#i-chevrons"/></svg>
-          <div class="r-name" id="rank-name">YANGI ASKAR</div>
-          <div class="r-sub" id="rank-sub">0 kun strek</div>
-        </div>
-      </div>
+    <div class="card">
+      <h2>Qurilmalar holati</h2>
+      <div id="devices"></div>
+    </div>
+  </section>
 
-      <div class="card s-reactor">
-        <div class="card-title"><svg class="ico sm"><use href="#i-bolt"/></svg><span class="t">Token Reaktori</span><span class="chip" id="reactor-chip">BANK</span></div>
-        <div class="reactor">
-          <div class="gauge">
-            <svg viewBox="0 0 200 200" aria-hidden="true">
-              <g class="reticle"><circle cx="100" cy="100" r="62" fill="none" stroke="rgba(0,245,212,.35)" stroke-width="1.2" stroke-dasharray="2 6"/>
-                <path d="M100 30v10M100 160v10M30 100h10M160 100h10" stroke="rgba(0,245,212,.7)" stroke-width="2" stroke-linecap="round"/></g>
-              <g class="reticle-rev"><circle cx="100" cy="100" r="54" fill="none" stroke="rgba(139,92,246,.35)" stroke-width="1" stroke-dasharray="14 10"/></g>
-              <g id="ticks"></g>
-              <circle class="ring-bg" cx="100" cy="100" r="80"/>
-              <circle class="arc glow-cyan" id="arc" cx="100" cy="100" r="80" stroke="url(#grad-cyan)" transform="rotate(-90 100 100)"/>
-            </svg>
-            <div class="gauge-center">
-              <div class="gauge-value skel" id="balance">+00</div>
-              <div class="gauge-unit">DAQ TOKEN</div>
-              <div class="gauge-label">REAKTOR</div>
-            </div>
-          </div>
-          <div class="kpis">
-            <div class="kpi focus"><div class="k-top"><div class="v skel" id="k-focus">00</div><svg class="ico sm c-cyan"><use href="#i-target"/></svg></div>
-              <div class="l">Bugungi Fokus</div><div class="s skel" id="k-focus-s">norma 00</div></div>
-            <div class="kpi road"><div class="k-top"><div class="v skel" id="k-road">00</div><svg class="ico sm c-sky"><use href="#i-bus"/></svg></div>
-              <div class="l">Yo'l</div><div class="s skel" id="k-road-s"><svg class="ico sm"><use href="#i-walk"/></svg>0 <svg class="ico sm"><use href="#i-bus"/></svg>0</div></div>
-            <div class="kpi bad" id="k-distract-box"><div class="k-top"><div class="v skel" id="k-distract">00</div><svg class="ico sm c-crimson"><use href="#i-alert"/></svg></div>
-              <div class="l">Chalg'ish</div><div class="s skel" id="k-distract-s">limit 30</div></div>
-          </div>
-        </div>
+  <section class="tab" id="tab-stats">
+    <div class="card">
+      <h2>Strek</h2>
+      <div class="streak">
+        <div><b id="s-cur">–</b><span>Joriy strek</span></div>
+        <div><b id="s-best">–</b><span>Rekord</span></div>
+        <div><b id="s-shield">–</b><span>Qalqon</span></div>
       </div>
-
-      <div class="card s-missions">
-        <div class="card-title"><svg class="ico sm"><use href="#i-target"/></svg><span class="t">Bugungi Missiyalar</span><span class="chip" id="mission-count">0/0</span></div>
-        <div id="missions"><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div></div>
-        <div class="proof-box" id="proof-box" role="status" aria-live="polite">
-          <div class="proof-head"><svg class="ico sm"><use href="#i-shield"/></svg><span id="proof-head">NAZORATCHI · DALIL KERAK</span></div>
-          <div class="proof-task" id="proof-task"></div>
-          <div class="proof-meter" id="proof-meter"><i id="proof-fill"></i></div>
-          <div class="proof-nums" id="proof-nums"></div>
-          <div class="proof-msg" id="proof-msg"></div>
-          <button type="button" class="proof-go" id="proof-go">📎 Telegram'da dalil yuborish</button>
-        </div>
-      </div>
-
-      <div class="card s-donut">
-        <div class="card-title"><svg class="ico sm"><use href="#i-donut"/></svg><span class="t">Vaqt taqsimoti</span></div>
-        <div class="donut-wrap"><canvas id="donut"></canvas><div class="donut-center"><b id="donut-total">0</b><span>DAQ JAMI</span></div></div>
-        <div class="legend" id="donut-legend"></div>
-      </div>
-    </section>
-
-    <!-- ======================= MAQSADLAR (Top-5 Arsenal) ======================= -->
-    <section class="tab" id="tab-goals">
-      <div class="card s-goals">
-        <div class="card-title"><svg class="ico sm"><use href="#i-target"/></svg><span class="t">Top-5 Arsenal · 7 kun</span><span class="chip">1 MAQSAD = 1 ILOVA</span></div>
-        <div id="goal-list"><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div></div>
-        <div class="utility">
-          <div class="row"><svg class="ico sm c-amber"><use href="#i-wrench"/></svg><b>Notion — yordamchi vosita</b><span class="muted">(maqsad emas)</span></div>
-          <div class="muted mono" style="margin-top:4px" id="notion-line">bugun 0 / 10 daq · mukofotsiz</div>
-          <div class="bar"><i id="notion-bar" style="background:var(--amber)"></i></div>
-        </div>
-      </div>
-      <div class="card s-apps">
-        <div class="card-title"><svg class="ico sm"><use href="#i-apps"/></svg><span class="t">Top ilovalar · 7 kun</span></div>
-        <div class="chart-box tall" id="apps-box"><canvas id="apps-chart"></canvas></div>
-        <div class="empty-state" id="apps-empty" style="display:none">Hali kuzatilgan ilova yo'q</div>
-      </div>
-    </section>
-
-    <!-- ======================= DINAMIKA ======================= -->
-    <section class="tab" id="tab-trend">
-      <div class="card s-trend">
-        <div class="card-title"><svg class="ico sm"><use href="#i-pulse"/></svg><span class="t">Dinamika</span>
-          <span class="seg" id="range"><button type="button" data-range="7" class="active">7 KUN</button><button type="button" data-range="30">30 KUN</button></span></div>
-        <div class="stats3">
-          <div class="kpi focus"><div class="v" id="t-total">0</div><div class="l">Jami fokus</div></div>
-          <div class="kpi okv"><div class="v" id="t-avg">0</div><div class="l">O'rtacha / kun</div></div>
-          <div class="kpi bad"><div class="v" id="t-distract">0</div><div class="l">Chalg'ish</div></div>
-        </div>
-        <div class="chart-box tall"><canvas id="trend-chart"></canvas></div>
-      </div>
-      <div class="card s-commute">
-        <div class="card-title"><svg class="ico sm"><use href="#i-bus"/></svg><span class="t">Yo'l vaqti</span><span class="chip" id="commute-range">7 KUN</span></div>
-        <div class="commute-row">
-          <div class="kpi road"><div class="k-top"><div class="v" id="c-walk">0</div><svg class="ico c-sky"><use href="#i-walk"/></svg></div><div class="l">Piyoda, daq</div></div>
-          <div class="kpi road"><div class="k-top"><div class="v" id="c-bus" style="color:var(--violet)">0</div><svg class="ico c-violet"><use href="#i-bus"/></svg></div><div class="l">Avtobus, daq</div></div>
-        </div>
-        <div class="commute-split"><i id="c-walk-bar" style="background:var(--sky)"></i><i id="c-bus-bar" style="background:var(--violet)"></i></div>
-        <div class="muted mono" style="font-size:11.5px;line-height:1.45" id="c-note">Avtobusda Quizlet bilan Arab tilini takrorlang.</div>
-      </div>
-    </section>
-
-    <!-- ======================= STREK ======================= -->
-    <section class="tab" id="tab-streak">
-      <div class="card s-hero">
-        <div class="card-title"><svg class="ico sm"><use href="#i-flame"/></svg><span class="t">Jangchi Streki</span></div>
-        <div class="hero">
-          <div class="flame-box">
-            <svg class="flame-ico" id="flame" viewBox="0 0 24 24"><use href="#i-flame-fill"/></svg>
-            <div class="streak-num" id="streak-cur">0</div>
-            <div class="streak-cap">JORIY STREK · KUN</div>
-          </div>
-          <div class="side-stats">
-            <div class="kpi"><div class="k-top"><div class="v" id="streak-best" style="color:var(--amber)">0</div><svg class="ico sm c-amber"><use href="#i-trophy"/></svg></div><div class="l">Eng yaxshi rekord</div></div>
-            <div class="kpi"><div class="l">Himoya Qalqonlari</div><div class="shields" id="shields"></div><div class="s" id="shield-count">0/2</div></div>
-          </div>
-        </div>
-        <div class="muted" style="font-size:12px;margin-top:12px;line-height:1.45">Har 7 kunlik uzluksiz strek uchun +1 qalqon (maks. 2). Qalqon bitta o'tkazib yuborilgan kunni strekni uzmasdan himoya qiladi.</div>
-      </div>
-      <div class="card s-rules">
-        <div class="card-title"><svg class="ico sm"><use href="#i-check"/></svg><span class="t">Bugungi 3 qoida</span><span class="chip">YAKUN 22:15</span></div>
-        <div id="rules"></div>
-        <div class="verdict" id="verdict">—</div>
-      </div>
-      <div class="card s-heat">
-        <div class="card-title"><svg class="ico sm"><use href="#i-grid"/></svg><span class="t">90 kunlik faollik</span></div>
-        <div class="heat-wrap" id="heat-wrap">
-          <div class="heat-days"><span>Du</span><span></span><span>Ch</span><span></span><span>Ju</span><span></span><span>Ya</span></div>
-          <div class="heat" id="heat"></div>
-        </div>
-        <div class="legend" id="heat-legend"></div>
-        <div class="inspect" id="inspect">Kunni ko'rish uchun katakchani bosing.</div>
-      </div>
-    </section>
-  </main>
+    </div>
+    <div class="card"><h2>Bugungi 3 shart</h2><div id="checks"></div></div>
+    <div class="card"><h2>Haftalik maqsadlar</h2><div id="goals"></div></div>
+    <div class="card"><h2>So'nggi 7 kun · daqiqa</h2><div class="chart-box"><canvas id="chart" aria-label="7 kunlik grafik" role="img"></canvas></div><div class="muted small" id="chart-note"></div></div>
+  </section>
 </div>
 
-<nav id="nav">
-  <button type="button" data-tab="home" class="active"><svg class="ico"><use href="#i-bolt"/></svg>ASOSIY</button>
-  <button type="button" data-tab="goals"><svg class="ico"><use href="#i-target"/></svg>MAQSAD</button>
-  <button type="button" data-tab="trend"><svg class="ico"><use href="#i-pulse"/></svg>DINAMIKA</button>
-  <button type="button" data-tab="streak"><svg class="ico"><use href="#i-flame"/></svg>STREK</button>
-</nav>
+<nav><div class="in">
+  <button type="button" class="active" data-tab="today">Bugun</button>
+  <button type="button" data-tab="stats">Tahlil</button>
+</div></nav>
 <div class="toast" id="toast"></div>
-<noscript><div class="alert show">JavaScript o'chirilgan — panel ishlashi uchun uni yoqing.</div></noscript>
 
 <script>
 (function () {
   "use strict";
-
-  // ------------------------------------------------------------------ Telegram: 100% fullscreen, no white bars
-  var tg = window.Telegram?.WebApp || null;
-  var inTelegram = !!(tg && tg.initData);
+  var BG = "#0b0e14";
+  var tg = window.Telegram && window.Telegram.WebApp;
   if (tg) {
-    try { tg.ready(); } catch (e) { /* outside Telegram */ }
-    try { tg.expand(); } catch (e) { /* ignore */ }
-    try { if (typeof tg.requestFullscreen === "function") tg.requestFullscreen(); } catch (e) { /* older client */ }
-    try { if (typeof tg.disableVerticalSwipes === "function") tg.disableVerticalSwipes(); } catch (e) { /* older client */ }
-    try { tg.setHeaderColor("#05070c"); tg.setBackgroundColor("#05070c"); } catch (e) { /* older client */ }
-    try { if (typeof tg.setBottomBarColor === "function") tg.setBottomBarColor("#05070c"); } catch (e) { /* older client */ }
-  }
-  function haptic(kind) {
-    try {
-      var h = tg && tg.HapticFeedback;
-      if (!h) return;
-      if (kind === "success" || kind === "error" || kind === "warning") h.notificationOccurred(kind);
-      else if (kind === "select") h.selectionChanged();
-      else h.impactOccurred(kind || "medium");
-    } catch (e) { /* no haptics */ }
+    try { tg.ready(); } catch (e) {}
+    try { tg.expand(); } catch (e) {}
+    try { if (typeof tg.requestFullscreen === "function" && (!tg.isVersionAtLeast || tg.isVersionAtLeast("8.0"))) tg.requestFullscreen(); } catch (e) {}
+    try { if (typeof tg.disableVerticalSwipes === "function") tg.disableVerticalSwipes(); } catch (e) {}
+    try { tg.setHeaderColor(BG); } catch (e) {}
+    try { tg.setBackgroundColor(BG); } catch (e) {}
   }
 
-  // ------------------------------------------------------------------ auth (?secret= with localStorage fallback)
-  var SECRET_KEY = "lifeos_secret";
-  var params = new URLSearchParams(window.location.search);
-  var secret = params.get("secret") || "";
+  // ---- secret: ?secret= -> localStorage, then removed from the address bar
+  var params = new URLSearchParams(window.location.search), secret = params.get("secret") || "";
   try {
-    if (secret) localStorage.setItem(SECRET_KEY, secret);
-    else secret = localStorage.getItem(SECRET_KEY) || "";
-  } catch (e) { /* storage blocked: keep the in-memory secret */ }
+    if (secret) localStorage.setItem("lifeos_secret", secret); else secret = localStorage.getItem("lifeos_secret") || "";
+  } catch (e) {}
   if (params.has("secret")) {
-    params.delete("secret"); // keep the secret out of the address bar, history and screenshots
+    params.delete("secret");
     var rest = params.toString();
-    try { history.replaceState(null, "", window.location.pathname + (rest ? "?" + rest : "") + window.location.hash); } catch (e) { /* ignore */ }
-  }
-  function api(path, method) {
-    return fetch(new URL(path, window.location.href).toString(), {
-      method: method || "GET", cache: "no-store", headers: { "X-Webhook-Secret": secret, "Accept": "application/json" }
-    }).then(function (r) {
-      if (r.status === 401) throw new Error("AUTH");
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
-    });
+    try { history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash); } catch (e) {}
   }
 
-  // ------------------------------------------------------------------ the user's real Top-5 goals
   var GOALS = [
-    { goal: "ML & Career", key: "ml", icon: "i-brain", color: "#00f5d4", badge: "VS Code" },
-    { goal: "Ibodat va Intizom", key: "ibodat", icon: "i-crescent", color: "#10b981", badge: "Al Quran + Rutina" },
-    { goal: "Arab Tili", key: "arab", icon: "i-scroll", color: "#f59e0b", badge: "Quizlet" },
-    { goal: "Universitet (80/20)", key: "uni", icon: "i-crest", color: "#8b5cf6", badge: "PDP / LMS" },
-    { goal: "Texnik Ingliz tili", key: "eng", icon: "i-signal", color: "#38bdf8", badge: "Ibrat / Docs" }
+    { goal: "ML & Career", key: "ml", color: "#5eead4" },
+    { goal: "Ibodat va Intizom", key: "ibodat", color: "#86efac" },
+    { goal: "Arab Tili", key: "arab", color: "#fcd34d" },
+    { goal: "Universitet (80/20)", key: "uni", color: "#a78bfa" },
+    { goal: "Texnik Ingliz tili", key: "eng", color: "#7dd3fc" }
   ];
-  var RANKS = [
-    { min: 30, name: "AFSONA" }, { min: 14, name: "STRATEG" }, { min: 7, name: "SARKARDA" },
-    { min: 3, name: "JANGCHI" }, { min: 0, name: "YANGI ASKAR" }
-  ];
-  var COMMUTE_COLOR = "#64748b", DISTRACT_COLOR = "#ef4444", NOTION_COLOR = "#f59e0b";
-  var HEAT = { perfect: "Mukammal", ok: "Bajarilgan", freeze: "Qalqon ishlatilgan", missed: "Uzilgan", empty: "Ma'lumot yo'q" };
-  var HEAT_COLORS = { perfect: "#10b981", ok: "#0f766e", freeze: "#38bdf8", missed: "#991b1b", empty: "rgba(148,163,184,0.18)" };
-  var WEEKDAYS = ["Ya", "Du", "Se", "Ch", "Pa", "Ju", "Sh"];
-  var ARC_LEN = 2 * Math.PI * 80;
-  var SVG_NS = "http://www.w3.org/2000/svg";
-  var desktopQuery = window.matchMedia("(min-width: 900px)");
+  var state = { data: null, tab: "today", busy: false, proof: null, chart: null, completing: false };
 
-  var state = { data: null, tab: "home", range: 7, charts: {}, dirty: {}, busy: false, selectedDay: null, proof: null };
-
-  // ------------------------------------------------------------------ helpers
   function $(id) { return document.getElementById(id); }
-  function el(tag, cls, text) {
+  function h(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text !== undefined && text !== null) n.textContent = String(text);
     return n;
   }
-  function icon(id, cls) {
-    var svg = document.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("class", "ico" + (cls ? " " + cls : ""));
-    var use = document.createElementNS(SVG_NS, "use");
-    use.setAttribute("href", "#" + id);
-    svg.appendChild(use);
-    return svg;
-  }
   function num(v) { return typeof v === "number" && isFinite(v) ? v : 0; }
-  function signed(v) { return v > 0 ? "+" + v : v < 0 ? "−" + Math.abs(v) : "0"; }
-  function parseDay(s) { var p = String(s).split("-"); return new Date(+p[0], +p[1] - 1, +p[2]); }
-  function dayLabel(s, short) {
-    var d = parseDay(s), dd = ("0" + d.getDate()).slice(-2), mm = ("0" + (d.getMonth() + 1)).slice(-2);
-    return short ? WEEKDAYS[d.getDay()] + " " + dd : dd + "." + mm;
+  function sameId(a, b) { return !!a && !!b && String(a).replace(/-/g, "").toLowerCase() === String(b).replace(/-/g, "").toLowerCase(); }
+  function haptic(kind) {
+    try {
+      var hf = tg && tg.HapticFeedback; if (!hf) return;
+      if (kind === "success" || kind === "error" || kind === "warning") hf.notificationOccurred(kind); else hf.impactOccurred(kind || "light");
+    } catch (e) {}
   }
-  function hexA(hex, a) {
-    var h = hex.replace("#", "");
-    return "rgba(" + parseInt(h.slice(0, 2), 16) + "," + parseInt(h.slice(2, 4), 16) + "," + parseInt(h.slice(4, 6), 16) + "," + a + ")";
+  function toast(text, kind) {
+    var t = $("toast");
+    t.textContent = text; t.className = "toast show" + (kind ? " " + kind : "");
+    clearTimeout(toast.t); toast.t = setTimeout(function () { t.className = "toast" + (kind ? " " + kind : ""); }, 2600);
   }
-  var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  function countUp(node, to, fmt) {
-    fmt = fmt || String;
-    var from = Number(node.dataset.v || 0), start = performance.now(), dur = 450;
-    node.dataset.v = to;
-    if (from === to || reduceMotion) { node.textContent = fmt(to); return; }
-    (function step(t) {
-      var k = Math.min(1, (t - start) / dur), e = 1 - Math.pow(1 - k, 3);
-      node.textContent = fmt(Math.round(from + (to - from) * e));
-      if (k < 1) requestAnimationFrame(step);
-    })(start);
+  function banner(msg, warn) {
+    $("banner-text").textContent = msg || "";
+    $("banner").className = "banner" + (msg ? " show" : "") + (warn ? " warn" : "");
   }
-  function toast(text, isError) {
-    var t = $("toast"), kind = isError === "warn" ? " warn" : isError ? " err" : "";
-    t.textContent = text;
-    t.className = "toast show" + kind;
-    clearTimeout(toast.timer);
-    toast.timer = setTimeout(function () { t.className = "toast" + kind; }, 2200);
-  }
-  function showError(msg) { $("error-text").textContent = msg; $("error").classList.add("show"); }
-  function hideError() { $("error").classList.remove("show"); }
-  function showPartial(msg) { $("partial-text").textContent = msg; $("partial").classList.add("show"); }
-  function unskel() {
-    Array.prototype.forEach.call(document.querySelectorAll(".skel"), function (n) {
-      if (!n.classList.contains("skel-row")) n.classList.remove("skel");
+  function api(path, method) {
+    return fetch(new URL(path, location.href).toString(), {
+      method: method || "GET", cache: "no-store", headers: { "X-Webhook-Secret": secret, "Accept": "application/json" }
+    }).then(function (r) {
+      if (r.status === 401) throw new Error("AUTH");
+      if (r.status === 404) throw new Error("HTTP 404");
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
     });
   }
-  function rankFor(days) {
-    for (var i = 0; i < RANKS.length; i++) if (days >= RANKS[i].min) return { rank: RANKS[i], next: RANKS[i - 1] || null };
-    return { rank: RANKS[RANKS.length - 1], next: RANKS[RANKS.length - 2] };
-  }
-  function setBar(node, pct) { requestAnimationFrame(function () { node.style.transform = "scaleX(" + Math.max(0, Math.min(1, pct / 100)) + ")"; }); }
-
-  // ------------------------------------------------------------------ Chart.js dark theme
-  function chartReady() { return typeof window.Chart !== "undefined"; }
-  if (chartReady()) {
-    Chart.defaults.color = "#7a879c";
-    Chart.defaults.font.family = "'Inter', -apple-system, sans-serif";
-    Chart.defaults.font.size = 11;
-    Chart.defaults.borderColor = "rgba(148,163,184,0.08)";
-    Chart.defaults.animation.duration = 400;
-    Chart.defaults.plugins.tooltip.backgroundColor = "rgba(5,7,12,0.95)";
-    Chart.defaults.plugins.tooltip.borderColor = "rgba(0,245,212,0.35)";
-    Chart.defaults.plugins.tooltip.borderWidth = 1;
-    Chart.defaults.plugins.tooltip.padding = 10;
-    Chart.defaults.plugins.tooltip.titleFont = { family: "'JetBrains Mono', monospace", weight: "700" };
-  }
-  function gradient(color, horizontal, from, to) {
-    return function (ctx) {
-      var area = ctx.chart.chartArea;
-      if (!area) return color;
-      var g = horizontal ? ctx.chart.ctx.createLinearGradient(area.left, 0, area.right, 0)
-                         : ctx.chart.ctx.createLinearGradient(0, area.bottom, 0, area.top);
-      g.addColorStop(0, hexA(color, from)); g.addColorStop(1, hexA(color, to));
-      return g;
-    };
-  }
-  function upsertChart(key, canvasId, config) {
-    if (!chartReady()) return null;
-    var existing = state.charts[key];
-    if (existing) {
-      existing.data.labels = config.data.labels;
-      existing.data.datasets = config.data.datasets;
-      existing.update();
-      return existing;
-    }
-    state.charts[key] = new Chart($(canvasId), config);
-    return state.charts[key];
+  function ago(mins) {
+    if (mins === null || mins === undefined) return "ulanmagan";
+    if (mins < 1) return "hozir";
+    if (mins < 60) return mins + " daq oldin";
+    if (mins < 1440) return Math.floor(mins / 60) + " soat oldin";
+    return Math.floor(mins / 1440) + " kun oldin";
   }
 
-  // ------------------------------------------------------------------ ASOSIY: security gate, rank, directive
+  // ---- Bugun
   function renderStatus(d) {
-    var box = $("status"), head = $("status-head"), sub = $("status-sub"), dir = $("directive-text"), gateIcon = $("gate-icon");
-    box.classList.remove("locked", "open", "unknown");
-    if (d.locked === true) {
-      box.classList.add("locked");
-      gateIcon.setAttribute("href", "#i-vault-lock");
-      head.textContent = "QULFLANGAN";
-      if (d.lock_reason === "priority_task_pending" && d.pending_task) {
-        sub.textContent = "Kutilayotgan [!] missiya: " + d.pending_task;
-        dir.textContent = "Qulfni och: avval [!] missiyani yakunla!";
-      } else {
-        sub.textContent = "Token balansi tugadi (≤ 0). Chalg'ituvchi ilovalar yopiladi.";
-        dir.textContent = "Qulfni och: 15 daqiqa toza fokus bilan reaktorni zaryadla!";
-      }
-    } else if (d.locked === false) {
-      box.classList.add("open");
-      gateIcon.setAttribute("href", "#i-vault-open");
-      head.textContent = "JANGOVAR REJIM — OCHIQ";
-      sub.textContent = "Barcha [!] missiyalar yopilgan, balans musbat.";
-      dir.textContent = "Jangovar rejim faol — oltin vaqtni ML kodga yo'naltir!";
-    } else {
-      box.classList.add("unknown");
-      gateIcon.setAttribute("href", "#i-alert");
-      head.textContent = "HOLAT NOMA'LUM";
-      sub.textContent = "Notion bilan aloqa yo'q — qulf holatini tekshirib bo'lmadi.";
-      dir.textContent = "Internetni tekshir va panelni yangila.";
+    var locked = d.locked === true, known = d.locked === true || d.locked === false;
+    var pill = $("pill");
+    pill.textContent = !known ? "NOMA'LUM" : locked ? "QULFLANGAN" : "OCHIQ";
+    pill.className = "pill" + (!known ? "" : locked ? " locked" : " open");
+    var reason = "Holat o'qilmadi";
+    if (d.lock_reason === "priority_task_pending") reason = "Avval [!] missiya: " + (d.pending_task || "?");
+    else if (d.lock_reason === "zero_balance") reason = "Balans tugagan — fokus bilan token yig'ing";
+    else if (known) reason = "Hammasi tayyor — ishlashingiz mumkin";
+    $("reason").textContent = reason;
+    $("balance").textContent = typeof d.balance === "number" ? d.balance : "–";
+  }
+  function renderNumbers(t) {
+    var w = num(t.commute_walking_mins), b = num(t.commute_bus_mins), dis = num(t.distract_mins), lim = num(t.max_distract_mins) || 30;
+    $("n-focus").textContent = num(t.focus_mins);
+    $("n-road").textContent = w + b;
+    $("n-road-sub").textContent = "Piyoda " + w + " · Avtobus " + b;
+    $("n-dis").textContent = dis;
+    $("n-dis-sub").textContent = "limit " + lim;
+    $("stat-dis").className = "stat" + (dis > lim ? " bad" : "");
+  }
+  // [!] first, then the earliest scheduled start, then Notion's order.
+  function pickTask(tasks) {
+    var open = tasks.map(function (t, i) { return { t: t, i: i }; }).filter(function (x) { return x.t.status !== "Done"; });
+    open.sort(function (a, b) {
+      var pa = a.t.is_priority ? 0 : 1, pb = b.t.is_priority ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      var sa = a.t.start || "9999", sb = b.t.start || "9999";
+      return sa < sb ? -1 : sa > sb ? 1 : a.i - b.i;
+    });
+    return open.length ? { task: open[0].t, waiting: open.length - 1 } : null;
+  }
+  function renderProof(box, info) {
+    var rej = info.status === "rejected";
+    var p = h("div", "proof" + (rej ? " rej" : ""));
+    if (!rej && num(info.required_mins) > 0) {
+      var m = h("div", "meter"), fill = h("i");
+      fill.style.width = Math.min(100, Math.round(100 * num(info.logged_mins) / info.required_mins)) + "%";
+      m.appendChild(fill); p.appendChild(m);
+      p.appendChild(h("div", "small muted", "Telemetriya: " + num(info.logged_mins) + " / " + info.required_mins + " daq"));
     }
-    var days = num(d.streak && d.streak.current_streak), r = rankFor(days);
-    $("rank-name").textContent = r.rank.name;
-    $("rank-sub").textContent = days + " kun strek" + (r.next ? " · " + r.next.name + " gacha " + (r.next.min - days) : " · cho'qqi");
-  }
-
-  function drawTicks() {
-    var g = $("ticks");
-    for (var i = 0; i < 60; i++) {
-      var a = (i / 60) * 2 * Math.PI - Math.PI / 2, major = i % 5 === 0, r1 = major ? 89 : 92, r2 = 96;
-      var line = document.createElementNS(SVG_NS, "line");
-      line.setAttribute("x1", (100 + r1 * Math.cos(a)).toFixed(2)); line.setAttribute("y1", (100 + r1 * Math.sin(a)).toFixed(2));
-      line.setAttribute("x2", (100 + r2 * Math.cos(a)).toFixed(2)); line.setAttribute("y2", (100 + r2 * Math.sin(a)).toFixed(2));
-      line.setAttribute("class", major ? "tick major" : "tick");
-      g.appendChild(line);
+    p.appendChild(h("div", "msg", info.message || "Dalil kerak."));
+    if (!rej) {
+      var go = h("button", "btn alt", "Telegram'da dalil yuborish");
+      go.type = "button"; go.addEventListener("click", sendProof);
+      p.appendChild(go);
     }
-    var arc = $("arc");
-    arc.setAttribute("stroke-dasharray", ARC_LEN.toFixed(1));
-    arc.style.strokeDashoffset = ARC_LEN.toFixed(1);
+    box.appendChild(p);
   }
-
-  function renderReactor(balance) {
-    var arc = $("arc"), value = $("balance"), chip = $("reactor-chip");
-    var b = typeof balance === "number" ? balance : null;
-    var scale = b === null ? 120 : Math.max(120, Math.ceil(Math.abs(b) / 60) * 60);
-    var ratio = b === null ? 0 : Math.min(1, Math.abs(b) / scale);
-    var tone = b === null ? "cyan" : b <= 0 ? "crimson" : b < 30 ? "amber" : "cyan";
-    arc.setAttribute("stroke", "url(#grad-" + tone + ")");
-    arc.setAttribute("class", "arc glow-" + tone);
-    requestAnimationFrame(function () { arc.style.strokeDashoffset = (ARC_LEN * (1 - ratio)).toFixed(1); });
-    value.style.color = tone === "crimson" ? "#fca5a5" : tone === "amber" ? "#fde68a" : "#e6fffb";
-    if (b === null) { value.textContent = "—"; chip.textContent = "OFFLINE"; return; }
-    countUp(value, b, signed);
-    chip.textContent = "SHKALA " + scale;
-  }
-
-  function renderKpis(t) {
-    var req = t.requirement || { focus: 0, ml: 0 };
-    countUp($("k-focus"), num(t.focus_mins));
-    $("k-focus-s").textContent = "norma " + num(req.focus) + (req.ml ? " · ML≥" + num(req.ml) : "");
-    var walk = num(t.commute_walking_mins), bus = num(t.commute_bus_mins);
-    countUp($("k-road"), walk + bus);
-    var road = $("k-road-s");
-    road.textContent = "";
-    road.appendChild(icon("i-walk", "sm")); road.appendChild(document.createTextNode(walk + "  "));
-    road.appendChild(icon("i-bus", "sm")); road.appendChild(document.createTextNode(String(bus)));
-    var dist = num(t.distract_mins), limit = num(t.max_distract_mins) || 30;
-    countUp($("k-distract"), dist);
-    $("k-distract-s").textContent = "limit " + limit;
-    $("k-distract-box").className = "kpi " + (dist > limit ? "bad" : "okv");
-  }
-
-  function renderMissions(tasks) {
-    var box = $("missions");
+  function renderFocus(d) {
+    var box = $("focus"), tasks = (d.today && d.today.tasks) || [];
     box.textContent = "";
-    var open = tasks.filter(function (t) { return t.status !== "Done"; }).length;
-    $("mission-count").textContent = (tasks.length - open) + "/" + tasks.length;
-    if (!tasks.length) { box.appendChild(el("div", "empty-state", "Bugun missiya yo'q — botga ovozli xabar yuboring.")); return; }
-    tasks.slice().sort(function (a, b) {
-      var ad = a.status === "Done", bd = b.status === "Done";
-      if (ad !== bd) return ad ? 1 : -1;
-      return (b.is_priority ? 1 : 0) - (a.is_priority ? 1 : 0);
-    }).forEach(function (t) {
-      var done = t.status === "Done";
-      var waiting = !done && isPendingProof(t.id);
-      var row = el("div", "mission" + (done ? " done" : ""));
-      row.appendChild(el("div", "shock"));
-      row.appendChild(t.is_priority ? el("span", "badge", "[!]") : el("span", "dot"));
-      var body = el("div", "body");
-      body.appendChild(el("div", "name", t.name));
-      var meta = el("div", "meta");
-      meta.appendChild(icon("i-clock", "sm"));
-      meta.appendChild(document.createTextNode(num(t.mins) + " daq · " + (done ? "bajarildi" : waiting ? "🛡 dalil kutilmoqda" : t.status || "kutilmoqda")));
-      if (waiting) meta.classList.add("proof");
-      body.appendChild(meta);
-      row.appendChild(body);
-      if (done) {
-        row.appendChild(icon("i-check", "done-mark"));
-      } else {
-        var btn = el("button", "done-btn" + (waiting ? " wait" : ""));
-        btn.type = "button";
-        btn.appendChild(icon(waiting ? "i-shield" : "i-check"));
-        btn.appendChild(document.createTextNode(waiting ? "Qayta tekshir" : "Bajarildi"));
-        btn.addEventListener("click", function () { completeTask(t, row, btn); });
-        row.appendChild(btn);
-      }
+    if (!tasks.length) { box.appendChild(h("div", "empty", "Bugun vazifa yo'q. Botga yozing yoki /plan yuboring.")); return; }
+    var pick = pickTask(tasks);
+    if (!pick) { box.appendChild(h("div", "empty", "Bugungi barcha vazifalar bajarildi 🎉")); return; }
+    var t = pick.task, name = h("div", "task-name");
+    if (t.is_priority && String(t.name).indexOf("[!]") < 0) name.appendChild(h("span", "badge", "[!]"));
+    name.appendChild(document.createTextNode(t.name));
+    box.appendChild(name);
+    var waiting = d.pending_proof && sameId(d.pending_proof.task_id, t.id);
+    box.appendChild(h("div", "task-meta", "Tavsiya: " + num(t.mins) + " daq" + (waiting ? " · 🛡 dalil kutilmoqda" : "")));
+    var btn = h("button", "btn" + (waiting ? " alt" : ""), waiting ? "Qayta tekshirish" : "Bajarildi");
+    btn.type = "button"; btn.disabled = state.completing;
+    btn.addEventListener("click", function () { complete(t, btn); });
+    box.appendChild(btn);
+    if (state.proof && sameId(state.proof.task_id, t.id)) renderProof(box, state.proof);
+    if (pick.waiting) box.appendChild(h("div", "queue", "Navbatda yana " + pick.waiting + " ta vazifa"));
+  }
+  function renderDevices(d) {
+    var hl = d.device_health || {}, box = $("devices");
+    box.textContent = "";
+    [["Kompyuter", "pc"], ["Telefon", "phone"], ["Yo'l kuzatuvi", "commute"]].forEach(function (x) {
+      var mins = hl[x[1] + "_mins_ago"], row = h("div", "dev");
+      var cls = mins === null || mins === undefined ? "" : mins <= 10 ? " ok" : mins <= 60 ? " warn" : "";
+      row.appendChild(h("span", "dot" + cls));
+      row.appendChild(h("span", "name", x[0]));
+      row.appendChild(h("span", "ago", ago(mins === undefined ? null : mins)));
       box.appendChild(row);
     });
   }
 
-  // ------------------------------------------------------------------ anti-cheat (Nazoratchi)
-  function sameId(a, b) { return !!a && !!b && String(a).replace(/-/g, "").toLowerCase() === String(b).replace(/-/g, "").toLowerCase(); }
-  function isPendingProof(id) {
-    var p = state.data && state.data.pending_proof;
-    return !!(p && sameId(p.task_id, id));
+  function sendProof() {
+    haptic("light");
+    if (tg && tg.initData) { try { tg.close(); return; } catch (e) {} }
+    toast("Telegram'dagi botga dalil yuboring", "warn");
   }
-  // Shows the proof request (or a rejection) under the missions. `info` comes from POST /complete;
-  // without it, the server-side pending_proof from /api/dashboard keeps the request visible after a reload.
-  function renderProof(d) {
-    var box = $("proof-box"), info = state.proof, pending = d && d.pending_proof;
-    if (info && info.status === "proof_required" && !(pending && sameId(pending.task_id, info.task_id))) info = state.proof = null;
-    if (!info && !pending) { box.classList.remove("show"); return; }
-    var rejected = !!(info && info.status === "rejected");
-    box.className = "proof-box show" + (rejected ? " rej" : "");
-    $("proof-head").textContent = rejected ? "NAZORATCHI · RAD ETILDI" : "NAZORATCHI · DALIL KERAK";
-    $("proof-task").textContent = (info && info.task_name) || (pending && pending.task_title) || "";
-    var hasNums = !!(info && typeof info.required_mins === "number" && info.required_mins > 0 && !rejected);
-    $("proof-meter").style.display = hasNums ? "" : "none";
-    $("proof-nums").textContent = hasNums ? "Telemetriya: " + num(info.logged_mins) + " / " + info.required_mins + " daq" : "";
-    if (hasNums) $("proof-fill").style.width = Math.min(100, Math.round(100 * num(info.logged_mins) / info.required_mins)) + "%";
-    $("proof-msg").textContent = (info && info.message) ||
-      "Bu vazifa uchun dalil kutilmoqda. Telegram'dagi botga rasm, ovozli xabar yoki aniq qisqa mazmun yuboring.";
-    $("proof-go").style.display = rejected ? "none" : "";
-  }
-  function goSendProof() {
-    haptic("select");
-    if (tg && tg.initData) { try { tg.close(); return; } catch (e) { /* fall through */ } }
-    toast("Telegram'dagi botga dalil yuboring");
-  }
-
-  // Mission Complete Surge: emerald shockwave + floating indicator + haptic, then the reactor ring updates.
-  // The server's anti-cheat gate decides first: without enough telemetry the task is NOT completed.
-  function completeTask(task, row, btn) {
-    if (btn.disabled) return;
-    haptic("medium");
-    btn.disabled = true;
-    var before = state.data || {};
+  function complete(task, btn) {
+    if (state.completing) return;
+    state.completing = true; btn.disabled = true; haptic("medium");
     api("api/tasks/" + encodeURIComponent(task.id) + "/complete", "POST").then(function (res) {
-      if (res && res.ok === false) {
-        btn.disabled = false;
-        state.proof = { status: res.status, task_id: res.task_id || task.id, task_name: task.name, message: res.message,
+      state.completing = false;
+      if (res && res.ok === false) {   // anti-cheat: telemetry too low -> proof required (task is NOT done)
+        state.proof = { status: res.status, task_id: res.task_id || task.id, message: res.message,
           logged_mins: res.logged_mins, required_mins: res.required_mins };
-        if (res.status === "proof_required" && state.data) {
-          state.data.pending_proof = { task_id: res.task_id || task.id, task_title: task.name, goal: res.goal };
-        }
+        if (res.status === "proof_required" && state.data) state.data.pending_proof = { task_id: state.proof.task_id, task_title: task.name, goal: res.goal };
         haptic(res.status === "rejected" ? "error" : "warning");
-        renderMissions((state.data && state.data.today && state.data.today.tasks) || []);
-        renderProof(state.data);
-        // Vertical window scroll only: scrollIntoView would also scroll the clipped card sideways.
-        var top = $("proof-box").getBoundingClientRect().top + window.pageYOffset - window.innerHeight / 3;
-        try { window.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? "auto" : "smooth" }); } catch (e) { window.scrollTo(0, Math.max(0, top)); }
-        toast(res.status === "rejected" ? "Rad etildi" : "Dalil kerak — Telegram'ga yuboring", res.status === "rejected" ? true : "warn");
+        toast(res.status === "rejected" ? "Rad etildi" : "Dalil kerak — Telegram'ga yuboring", res.status === "rejected" ? "err" : "warn");
+        if (state.data) renderFocus(state.data);
         return;
       }
-      state.proof = null;
-      try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred("success"); } catch (e) { /* ignore */ }
-      var reward = res.verification && typeof res.verification.reward === "number" ? res.verification.reward : 0;
-      var delta = (typeof res.balance === "number" && typeof before.balance === "number") ? res.balance - before.balance : 0;
-      var label = reward > 0 ? "+" + reward + " TOKEN"
-        : delta > 0 ? "+" + delta + " TOKEN"
-        : (before.locked === true && res.locked === false) ? "QULF OCHILDI"
-        : "+1 MISSIYA";
-      row.classList.add("done", "surge");
-      row.appendChild(el("span", "floater", label));
-      toast("Missiya tasdiqlandi: " + task.name);
-      setTimeout(function () { if (res && res.today) applyData(res); else load(); }, 430);
+      state.proof = null; haptic("success");
+      var reward = res.verification && num(res.verification.reward);
+      toast("Tasdiqlandi" + (reward ? " · +" + reward + " token" : ""));
+      if (res && res.today) apply(res); else load();
     }).catch(function (err) {
-      haptic("error");
-      btn.disabled = false;
-      if (err.message === "HTTP 404") { toast("Vazifa bugungi ro'yxatda yo'q — yangilanmoqda", true); load(); return; }
-      toast(err.message === "AUTH" ? "Kirish rad etildi" : "Tekshiruv bajarilmadi — qayta urinib ko'ring", true);
+      state.completing = false; haptic("error");
+      if (err.message === "HTTP 404") { toast("Vazifa bugungi ro'yxatda yo'q — yangilanmoqda", "err"); load(); return; }
+      toast(err.message === "AUTH" ? "Kirish rad etildi" : "Tekshiruv bajarilmadi — qayta urinib ko'ring", "err");
+      if (state.data) renderFocus(state.data);
     });
   }
 
-  function renderDonut(t) {
-    var focus = num(t.focus_mins), road = num(t.commute_walking_mins) + num(t.commute_bus_mins), dist = num(t.distract_mins);
-    var parts = [
-      { label: "Fokus", value: focus, color: "#00f5d4" },
-      { label: "Yo'l vaqti", value: road, color: COMMUTE_COLOR },
-      { label: "Chalg'ish", value: dist, color: DISTRACT_COLOR }
-    ];
-    var total = focus + road + dist, empty = total === 0;
-    countUp($("donut-total"), total);
-    var legend = $("donut-legend");
-    legend.textContent = "";
-    parts.forEach(function (p) {
-      var item = el("span"), sw = el("i");
-      sw.style.background = p.color; sw.style.boxShadow = "0 0 8px " + hexA(p.color, 0.6);
-      item.appendChild(sw);
-      item.appendChild(document.createTextNode(p.label + " " + p.value));
-      legend.appendChild(item);
-    });
-    upsertChart("donut", "donut", {
-      type: "doughnut",
-      data: {
-        labels: empty ? ["Ma'lumot yo'q"] : parts.map(function (p) { return p.label; }),
-        datasets: [{
-          data: empty ? [1] : parts.map(function (p) { return p.value; }),
-          backgroundColor: empty ? "rgba(148,163,184,0.15)" : function (ctx) {
-            var color = parts[ctx.dataIndex].color, area = ctx.chart.chartArea;
-            if (!area) return color;
-            var g = ctx.chart.ctx.createLinearGradient(area.left, area.top, area.right, area.bottom);
-            g.addColorStop(0, hexA(color, 1)); g.addColorStop(1, hexA(color, 0.55));
-            return g;
-          },
-          borderColor: "#05070c", borderWidth: 3, hoverOffset: 6
-        }]
-      },
-      options: { maintainAspectRatio: false, cutout: "72%", plugins: { legend: { display: false }, tooltip: { enabled: !empty } } }
-    });
+  // ---- Tahlil
+  function renderStreak(d) {
+    var s = d.streak || {};
+    $("s-cur").textContent = num(s.current_streak);
+    $("s-best").textContent = num(s.best_streak);
+    $("s-shield").textContent = num(s.freeze_shields) + "/" + (num(s.max_freeze_shields) || 2);
   }
-
-  function renderHome(d) {
-    var t = d.today || {};
-    renderStatus(d);
-    renderReactor(d.balance);
-    renderKpis(t);
-    renderMissions(t.tasks || []);
-    renderProof(d);
-    renderDonut(t);
+  function check(ok, title, detail) {
+    var row = h("div", "check"), body = h("div");
+    row.appendChild(h("span", "mark" + (ok ? " ok" : ""), ok ? "✓" : "✕"));
+    body.appendChild(h("div", "t", title)); body.appendChild(h("div", "d", detail));
+    row.appendChild(body); return row;
   }
-
-  // ------------------------------------------------------------------ MAQSADLAR
-  function renderGoals(d) {
-    var box = $("goal-list"), today = (d.today && d.today.goal_mins) || {}, weekly = d.weekly_goals || [];
+  function renderChecks(d) {
+    var r = (d.today && d.today.streak_rules) || {}, box = $("checks"), p = r.priority || {}, f = r.focus || {}, x = r.distraction || {};
     box.textContent = "";
-    GOALS.forEach(function (meta) {
-      var g = weekly.filter(function (w) { return w.goal === meta.goal; })[0] || { actual: 0, target: 0 };
-      var actual = num(g.actual), target = num(g.target), pct = target ? (100 * actual) / target : 0;
-      var wrap = el("div", "goal"), head = el("div", "goal-head");
-      var ico = el("div", "goal-ico");
-      ico.style.borderColor = hexA(meta.color, 0.45); ico.style.boxShadow = "0 0 16px " + hexA(meta.color, 0.22); ico.style.color = meta.color;
-      ico.appendChild(icon(meta.icon, "lg"));
-      head.appendChild(ico);
-      var mid = el("div", "goal-mid");
-      mid.appendChild(el("div", "goal-name", meta.goal));
-      var badge = el("span", "lock-badge");
-      badge.appendChild(icon("i-vault-lock"));
-      badge.appendChild(document.createTextNode(g.badge || meta.badge));
-      badge.style.color = meta.color; badge.style.borderColor = hexA(meta.color, 0.4); badge.style.background = hexA(meta.color, 0.08);
-      mid.appendChild(badge);
-      head.appendChild(mid);
-      var nums = el("div", "goal-nums");
-      nums.appendChild(el("b", "", actual + "/" + target));
-      nums.appendChild(el("div", "", "daq · " + Math.round(pct) + "%"));
-      head.appendChild(nums);
-      wrap.appendChild(head);
-      var bar = el("div", "bar"), fill = el("i");
-      fill.style.background = "linear-gradient(90deg," + hexA(meta.color, 0.5) + "," + meta.color + ")";
-      fill.style.boxShadow = "0 0 12px " + hexA(meta.color, 0.7);
-      bar.appendChild(fill);
-      wrap.appendChild(bar);
-      setBar(fill, pct);
-      var foot = el("div", "goal-foot");
-      foot.appendChild(el("span", "", "Bugun: " + num(today[meta.goal]) + " daq"));
-      foot.appendChild(pct >= 100 ? el("span", "win", "HAFTALIK REJA BAJARILDI") : el("span", "", "qoldi " + Math.max(0, target - actual) + " daq"));
-      wrap.appendChild(foot);
-      box.appendChild(wrap);
+    box.appendChild(check(p.ok === true, "[!] vazifalar 100%", num(p.done) + "/" + num(p.total) + " bajarildi"));
+    box.appendChild(check(f.ok === true, "Kunlik fokus normasi",
+      num(f.actual) + "/" + num(f.required) + " daq" + (num(f.ml_required) ? " · ML " + num(f.ml_actual) + "/" + num(f.ml_required) : "")));
+    box.appendChild(check(x.ok === true, "Chalg'ish ≤ " + (num(x.limit) || 30) + " daq", num(x.actual) + " daq bugun"));
+  }
+  function renderGoals(d) {
+    var box = $("goals"), by = {};
+    (d.weekly_goals || []).forEach(function (g) { by[g.goal] = g; });
+    box.textContent = "";
+    GOALS.forEach(function (g) {
+      var w = by[g.goal] || { actual: 0, target: 0 }, pct = w.target ? Math.min(100, Math.round(100 * num(w.actual) / w.target)) : 0;
+      var el = h("div", "goal"), row = h("div", "row"), bar = h("div", "bar"), fill = h("i");
+      row.appendChild(h("span", "", g.goal)); row.appendChild(h("span", "", num(w.actual) + "/" + num(w.target) + " daq · " + pct + "%"));
+      fill.style.background = g.color; bar.appendChild(fill); el.appendChild(row); el.appendChild(bar); box.appendChild(el);
+      requestAnimationFrame(function () { fill.style.width = pct + "%"; });
     });
-
-    var t = d.today || {}, used = num(t.notion_utility_mins), cap = num(t.notion_utility_cap) || 10;
-    $("notion-line").textContent = "bugun " + used + " / " + cap + " daq · mukofotsiz" + (used >= cap ? " · limit tugadi → chalg'ish" : "");
-    setBar($("notion-bar"), (100 * used) / cap);
-
-    var apps = (d.top_apps || []).slice(0, 8);
-    $("apps-empty").style.display = apps.length ? "none" : "block";
-    $("apps-box").style.display = apps.length ? "block" : "none";
-    if (!apps.length) return;
-    upsertChart("apps", "apps-chart", {
-      type: "bar",
-      data: {
-        labels: apps.map(function (a) { return a.app.length > 18 ? a.app.slice(0, 17) + "…" : a.app; }),
-        datasets: [
-          { label: "Fokus", data: apps.map(function (a) { return num(a.focus_mins); }), backgroundColor: gradient("#00f5d4", true, 0.5, 1), borderRadius: 6, stack: "s" },
-          { label: "Notion", data: apps.map(function (a) { return num(a.utility_mins); }), backgroundColor: gradient(NOTION_COLOR, true, 0.5, 1), borderRadius: 6, stack: "s" },
-          { label: "Chalg'ish", data: apps.map(function (a) { return num(a.distract_mins); }), backgroundColor: gradient(DISTRACT_COLOR, true, 0.5, 1), borderRadius: 6, stack: "s" }
-        ]
-      },
+  }
+  function dayLabel(iso) { var p = String(iso).split("-"); return p[2] + "." + p[1]; }
+  function renderChart(d) {
+    var days = (d.history_30d || []).slice(-7), note = $("chart-note");
+    if (typeof Chart === "undefined") { note.textContent = "Grafik kutubxonasi yuklanmadi (internetni tekshiring)."; return; }
+    note.textContent = "";
+    var sets = GOALS.map(function (g) {
+      return { label: g.goal, data: days.map(function (x) { return num(x[g.key]); }), backgroundColor: g.color, borderWidth: 0, stack: "m" };
+    });
+    sets.push({ label: "Chalg'ish", data: days.map(function (x) { return num(x.distract); }), backgroundColor: "#f87171", borderWidth: 0, stack: "m" });
+    var cfg = { labels: days.map(function (x) { return dayLabel(x.date); }), datasets: sets };
+    if (state.chart) { state.chart.data = cfg; state.chart.update("none"); return; }
+    Chart.defaults.color = "#8b95a7"; Chart.defaults.font.family = '"Inter", system-ui, sans-serif';
+    state.chart = new Chart($("chart"), {
+      type: "bar", data: cfg,
       options: {
-        indexAxis: "y", maintainAspectRatio: false,
-        scales: { x: { stacked: true, beginAtZero: true, title: { display: true, text: "daqiqa" } },
-                  y: { stacked: true, grid: { display: false }, ticks: { font: { family: "'JetBrains Mono', monospace" } } } },
+        maintainAspectRatio: false, animation: { duration: 250 },
+        scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, grid: { color: "#232a38" } } },
         plugins: { legend: { position: "bottom", labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true } } }
       }
     });
   }
 
-  // ------------------------------------------------------------------ DINAMIKA
-  function renderTrend(d) {
-    var hist = (d.history_30d || []).slice(-state.range), short = state.range === 7;
-    var totalFocus = 0, totalDist = 0, walk = 0, bus = 0;
-    hist.forEach(function (h) {
-      GOALS.forEach(function (g) { totalFocus += num(h[g.key]); });
-      totalDist += num(h.distract); walk += num(h.walking); bus += num(h.bus);
-    });
-    countUp($("t-total"), totalFocus);
-    countUp($("t-avg"), hist.length ? Math.round(totalFocus / hist.length) : 0);
-    countUp($("t-distract"), totalDist);
-    countUp($("c-walk"), walk);
-    countUp($("c-bus"), bus);
-    var road = walk + bus;
-    $("commute-range").textContent = state.range + " KUN";
-    $("c-walk-bar").style.flexGrow = road ? walk : 0;
-    $("c-bus-bar").style.flexGrow = road ? bus : 0;
-    $("c-note").textContent = road
-      ? "Jami " + road + " daq yo'lda · kuniga o'rtacha " + Math.round(road / Math.max(1, hist.length)) + " daq. Avtobusda — Quizlet!"
-      : "Yo'l ma'lumoti hali yo'q (telefon commute yuborganda paydo bo'ladi).";
-    var datasets = GOALS.map(function (g) {
-      return { label: g.goal, data: hist.map(function (h) { return num(h[g.key]); }), backgroundColor: gradient(g.color, false, 0.45, 0.95), stack: "s", borderRadius: 3 };
-    });
-    datasets.push({ label: "Yo'l", data: hist.map(function (h) { return num(h.commute); }), backgroundColor: gradient(COMMUTE_COLOR, false, 0.45, 0.95), stack: "s", borderRadius: 3 });
-    datasets.push({ label: "Chalg'ish", data: hist.map(function (h) { return num(h.distract); }), backgroundColor: gradient(DISTRACT_COLOR, false, 0.45, 0.95), stack: "s", borderRadius: 3 });
-    upsertChart("trend", "trend-chart", {
-      type: "bar",
-      data: { labels: hist.map(function (h) { return dayLabel(h.date, short); }), datasets: datasets },
-      options: {
-        maintainAspectRatio: false,
-        scales: { x: { stacked: true, grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 6 } },
-                  y: { stacked: true, beginAtZero: true, title: { display: true, text: "daqiqa" } } },
-        plugins: { legend: { position: "bottom", labels: { boxWidth: 9, boxHeight: 9, usePointStyle: true, padding: 10 } },
-                   tooltip: { mode: "index", intersect: false } }
-      }
-    });
-  }
-
-  // ------------------------------------------------------------------ STREK
-  function ruleRow(ok, known, title, detail) {
-    var row = el("div", "rule"), tick = el("div", "tick " + (!known ? "unk" : ok ? "ok" : "no"));
-    if (known) tick.appendChild(icon(ok ? "i-check" : "i-x")); else tick.textContent = "?";
-    row.appendChild(tick);
-    var body = el("div");
-    body.appendChild(el("b", "", title));
-    body.appendChild(el("small", "", detail));
-    row.appendChild(body);
-    return row;
-  }
-
-  function renderStreak(d) {
-    var s = d.streak || {}, t = d.today || {};
-    var cur = num(s.current_streak), maxShields = num(s.max_freeze_shields) || 2, shields = num(s.freeze_shields);
-    countUp($("streak-cur"), cur);
-    countUp($("streak-best"), num(s.best_streak));
-    $("flame").setAttribute("class", "flame-ico" + (cur > 0 ? "" : " cold"));
-    var sh = $("shields");
-    sh.textContent = "";
-    for (var i = 0; i < maxShields; i++) sh.appendChild(icon("i-shield", i < shields ? "" : "off"));
-    $("shield-count").textContent = shields + "/" + maxShields + (shields ? " faol" : " — 7 kunlik strek bilan oling");
-
-    var r = t.streak_rules || {};
-    var p = r.priority || { done: 0, total: 0, ok: true, known: false };
-    var f = r.focus || { actual: num(t.focus_mins), required: 0, ml_actual: 0, ml_required: 0, ok: false };
-    var x = r.distraction || { actual: num(t.distract_mins), limit: 30, ok: true };
-    var known = p.known !== false, rules = $("rules");
-    rules.textContent = "";
-    rules.appendChild(ruleRow(p.ok, known, "[!] vazifalar 100%",
-      !known ? "Notion javob bermadi" : p.total ? p.done + "/" + p.total + " bajarildi" : "bugun [!] vazifa yo'q — shart bajarilgan"));
-    rules.appendChild(ruleRow(f.ok, true, "Kunlik fokus normasi",
-      f.actual + "/" + f.required + " daq" + (f.ml_required ? " · ML " + f.ml_actual + "/" + f.ml_required : "")));
-    rules.appendChild(ruleRow(x.ok, true, "Chalg'ish ≤ " + x.limit + " daq", x.actual + " daq bugun"));
-    var all = p.ok && f.ok && x.ok && known, verdict = $("verdict");
-    verdict.textContent = all ? "Bugungi shartlar bajarildi — strek +1 yo'lda."
-      : shields ? "Hali to'liq emas. 22:15 gacha ulgur — aks holda qalqon sarflanadi."
-      : "Hali to'liq emas. 22:15 gacha ulgur — aks holda strek 0 ga tushadi.";
-    verdict.style.color = all ? "#6ee7b7" : "#fcd34d";
-    renderHeatmap(s.heatmap_90d || [], t.date);
-  }
-
-  function describeDay(cell) {
-    return dayLabel(cell.date) + " (" + WEEKDAYS[parseDay(cell.date).getDay()] + ") · " + (HEAT[cell.status] || cell.status) +
-      " · fokus " + num(cell.focus_mins) + " daq" + (cell.distract_mins !== undefined ? " · chalg'ish " + num(cell.distract_mins) + " daq" : "");
-  }
-
-  function renderHeatmap(days, today) {
-    var heat = $("heat");
-    heat.textContent = "";
-    if (days.length) {
-      var lead = (parseDay(days[0].date).getDay() + 6) % 7; // Monday-aligned columns
-      for (var i = 0; i < lead; i++) heat.appendChild(el("span", "c pad"));
-    }
-    days.forEach(function (cell) {
-      var c = el("button", "c " + cell.status + (cell.date === today ? " today" : "") + (cell.date === state.selectedDay ? " sel" : ""));
-      c.type = "button";
-      c.setAttribute("aria-label", describeDay(cell));
-      c.addEventListener("click", function () {
-        haptic("light");
-        state.selectedDay = cell.date;
-        Array.prototype.forEach.call(heat.querySelectorAll(".sel"), function (n) { n.classList.remove("sel"); });
-        c.classList.add("sel");
-        $("inspect").textContent = describeDay(cell);
-      });
-      heat.appendChild(c);
-    });
-    var wrap = $("heat-wrap");
-    wrap.scrollLeft = wrap.scrollWidth;
-    var legend = $("heat-legend");
-    if (!legend.childNodes.length) {
-      Object.keys(HEAT).forEach(function (k) {
-        var item = el("span"), sw = el("i");
-        sw.style.background = HEAT_COLORS[k];
-        item.appendChild(sw);
-        item.appendChild(document.createTextNode(HEAT[k]));
-        legend.appendChild(item);
-      });
-    }
-  }
-
-  // ------------------------------------------------------------------ layout, tabs, data flow
-  var RENDER = { home: renderHome, goals: renderGoals, trend: renderTrend, streak: renderStreak };
-
-  function visibleTabs() { return desktopQuery.matches ? Object.keys(RENDER) : [state.tab]; }
-
-  function staggerCards() {
-    var i = 0;
-    visibleTabs().forEach(function (name) {
-      Array.prototype.forEach.call(document.querySelectorAll("#tab-" + name + " > .card"), function (card) {
-        card.style.setProperty("--i", i++);
-      });
-    });
-  }
-
-  function renderVisible() {
+  // ---- data flow
+  function renderToday(d) { renderStatus(d); renderNumbers(d.today || {}); renderFocus(d); renderDevices(d); }
+  function renderStats(d) { renderStreak(d); renderChecks(d); renderGoals(d); renderChart(d); }
+  function render() {
     if (!state.data) return;
-    visibleTabs().forEach(function (name) {
-      if (!state.dirty[name]) return;
-      state.dirty[name] = false;
-      try { RENDER[name](state.data); } catch (e) { console.error(e); showError("Panelni chizishda xato: " + e.message); }
-    });
+    if (state.tab === "today") renderToday(state.data); else renderStats(state.data);
   }
-
-  function applyData(d) {
+  function apply(d) {
     state.data = d;
-    Object.keys(RENDER).forEach(function (k) { state.dirty[k] = true; });
-    unskel();
-    hideError();
-    if (d.errors && d.errors.length) showPartial("Notion qisman javob berdi — ba'zi ma'lumotlar eskirgan bo'lishi mumkin.");
-    else if (chartReady()) $("partial").classList.remove("show");
-    $("synced").textContent = "SINX " + String(d.generated_at || new Date().toLocaleTimeString()).replace(/^\d{4}-\d{2}-\d{2}[ T]/, "");
-    renderVisible();
+    var serverProof = d.pending_proof && d.pending_proof.task_id;
+    if (state.proof && state.proof.status === "proof_required" && !serverProof) state.proof = null;
+    banner(d.errors && d.errors.length ? "Notion qisman javob berdi — ba'zi ma'lumotlar eskirgan bo'lishi mumkin." : "", true);
+    render();
   }
-
   function load(manual) {
     if (state.busy) return;
-    if (!secret) { showError("Kirish kaliti topilmadi. Telegram botda /app ni bosib panelni qayta oching."); return; }
-    state.busy = true;
-    $("refresh").classList.add("spin");
-    if (manual) haptic("medium");
-    api("api/dashboard").then(function (d) {
-      applyData(d);
-      if (manual) toast("Yangilandi");
-    }).catch(function (err) {
-      haptic("error");
-      showError(err.message === "AUTH"
-        ? "Kirish rad etildi: kalit noto'g'ri. Botda /app ni qayta bosing."
-        : "Server bilan aloqa yo'q (" + err.message + "). Internet yoki serverni tekshiring.");
-    }).then(function () {
-      state.busy = false;
-      $("refresh").classList.remove("spin");
-    });
+    state.busy = true; $("refresh").classList.add("spin");
+    api("api/dashboard").then(function (d) { apply(d); if (manual) toast("Yangilandi"); })
+      .catch(function (err) {
+        banner(err.message === "AUTH" ? "Kirish rad etildi: havolani botdagi tugma orqali qayta oching." : "Serverga ulanib bo'lmadi.", false);
+      }).then(function () { state.busy = false; $("refresh").classList.remove("spin"); });
+  }
+  function show(tab) {
+    state.tab = tab;
+    ["today", "stats"].forEach(function (t) { $("tab-" + t).classList.toggle("active", t === tab); });
+    Array.prototype.forEach.call(document.querySelectorAll("nav button"), function (b) { b.classList.toggle("active", b.dataset.tab === tab); });
+    window.scrollTo(0, 0); haptic("light"); render();
   }
 
-  function switchTab(name) {
-    if (!RENDER[name] || name === state.tab) return;
-    haptic("select");
-    state.tab = name;
-    Array.prototype.forEach.call(document.querySelectorAll("#nav button"), function (b) { b.classList.toggle("active", b.dataset.tab === name); });
-    Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (s) { s.classList.toggle("active", s.id === "tab-" + name); });
-    staggerCards();
-    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
-    renderVisible();
-    Object.keys(state.charts).forEach(function (k) { state.charts[k].resize(); });
-  }
-
-  // Quick exit to action: close the Mini App and get back to deep work.
-  function exitToFocus() {
-    haptic("heavy");
-    if (inTelegram && typeof tg.close === "function") { tg.close(); return; }
-    toast("Brauzer rejimi: bu oynani yoping va ishga qayting!");
-  }
-
-  $("nav").addEventListener("click", function (e) { var b = e.target.closest("button"); if (b) switchTab(b.dataset.tab); });
-  $("range").addEventListener("click", function (e) {
-    var b = e.target.closest("button");
-    if (!b || Number(b.dataset.range) === state.range) return;
-    haptic("select");
-    state.range = Number(b.dataset.range);
-    Array.prototype.forEach.call(this.querySelectorAll("button"), function (x) { x.classList.toggle("active", x === b); });
-    if (state.data) renderTrend(state.data);
-  });
+  Array.prototype.forEach.call(document.querySelectorAll("nav button"), function (b) { b.addEventListener("click", function () { show(b.dataset.tab); }); });
   $("refresh").addEventListener("click", function () { load(true); });
   $("retry").addEventListener("click", function () { load(true); });
-  $("exit").addEventListener("click", exitToFocus);
-  $("proof-go").addEventListener("click", goSendProof);
-  var onLayout = function () {
-    staggerCards();
-    renderVisible();
-    Object.keys(state.charts).forEach(function (k) { state.charts[k].resize(); });
-  };
-  if (desktopQuery.addEventListener) desktopQuery.addEventListener("change", onLayout); else desktopQuery.addListener(onLayout);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) load(); });
   setInterval(function () { if (!document.hidden) load(); }, 60000);
-
-  drawTicks();
-  staggerCards();
-  if (!chartReady()) showPartial("Grafik kutubxonasi yuklanmadi — raqamlar ko'rsatiladi, grafiklar yo'q.");
+  window.addEventListener("load", function () { if (state.data && state.tab === "stats") renderChart(state.data); });
   load();
 })();
 </script>

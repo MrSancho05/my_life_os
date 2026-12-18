@@ -818,17 +818,23 @@ Faqat JSON qaytar: {"approved": true yoki false, "reason": "o'zbek tilida 1-2 qi
 _ai_client = None
 
 
-def load_anti_cheat_rules(path: str | None = None) -> dict[str, Any]:
-    """The `anti_cheat` section of rules.json merged over safe defaults (read on every call: tiny file)."""
-    rules = json.loads(json.dumps(ANTI_CHEAT_DEFAULTS))
+def load_rules(path: str | None = None) -> dict[str, Any]:
+    """The whole rules.json as a dict ({} when missing or invalid). Read on every call: it is tiny."""
     try:
         with open(path or RULES_PATH, encoding="utf-8") as fh:
             data = json.load(fh)
-        section = data.get("anti_cheat") if isinstance(data, dict) else None
-        if isinstance(section, dict):
-            rules.update(section)
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError) as exc:
-        log.warning("rules.json unreadable (%s): anti-cheat defaults in use", exc)
+        log.warning("rules.json unreadable (%s): defaults in use", exc)
+        return {}
+
+
+def load_anti_cheat_rules(path: str | None = None) -> dict[str, Any]:
+    """The `anti_cheat` section of rules.json merged over safe defaults."""
+    rules = json.loads(json.dumps(ANTI_CHEAT_DEFAULTS))
+    section = load_rules(path).get("anti_cheat")
+    if isinstance(section, dict):
+        rules.update(section)
     return rules
 
 
@@ -936,3 +942,137 @@ async def verify_task_proof(
     if not reason:
         reason = "Dalil tasdiqlandi." if approved else "Dalil vazifaga mos kelmadi."
     return {"approved": approved, "reason": reason}
+
+
+# --------------------------------------------------------------------------- 4-role AI agent
+
+AGENT_ROLES = ("strateg", "nazoratchi", "xulosa", "kotib")
+AGENT_DEFAULT_MESSAGES = {
+    "strateg": "Bugunning qolgan qismi uchun nima qilishim kerak?",
+    "nazoratchi": "Bugungi holatimni tekshir.",
+    "xulosa": "Bugungi kunga xulosa yoz.",
+    "kotib": "",
+}
+# strateg and xulosa think (gemini-3.5-flash, falling back to flash-lite); nazoratchi and kotib are quick.
+AGENT_DEEP = {"strateg": True, "nazoratchi": False, "xulosa": True, "kotib": False}
+
+AGENT_COMMON = """
+Sen Life OS shaxsiy hayot tizimining AI yordamchisisan. Foydalanuvchi: talaba, ML karyerasiga o'tayotgan.
+Javob doim o'zbek tilida, juda qisqa va aniq. Markdown ishlatma.
+FAQAT 5 ta haqiqiy maqsad bor: ML & Career, Ibodat va Intizom, Arab Tili, Universitet (80/20), Texnik Ingliz tili.
+Notion — neytral yordamchi vosita (na maqsad, na chalg'ish, kunlik limiti yo'q). Boshqa maqsad o'ylab topma.
+Ish joyidagi (workplace) ma'lumotlar yoki inventar yozuvlarini hech qachon yuritma: ish vaqti shunchaki "band".
+Vaqtni o'zing hisoblama: faqat berilgan `free_slots`, `bus_slots`, `protected_prayer_blocks` va raqamlardan foydalan.
+"""
+
+AGENT_PROMPTS = {
+    "strateg": AGENT_COMMON + """
+ROLING: Strateg. Namoz (tahorat bilan), ish, universitet va yo'l (avtobus/piyoda) vaqtlarini hisobga olib,
+bugunning qolgan qismi uchun real reja ber. Namoz bloklariga vazifa qo'yma. Avtobus oynasi — arab tili
+lug'ati yoki universitet nazariyasi (telefon), hech qachon kompyuter vazifasi emas. Oltin fokus oynasi — ML.
+Format: 2-4 ta qisqa band (vaqt oralig'i — maqsad — nima qilish), oxirida bitta "Hozir boshla: ..." qatori.
+""",
+    "nazoratchi": AGENT_COMMON + """
+ROLING: Nazoratchi. Qisqa, qat'iy hisob-kitob (4 qatordan oshma): 1) raqamlar (fokus/norma, chalg'ish/limit,
+ochiq [!] vazifa, rad etilgan dalillar), 2) hukm (yetarli yoki yetarli emas), 3) bitta aniq buyruq.
+Bahona qabul qilma, lekin haqorat qilma.
+""",
+    "xulosa": AGENT_COMMON + """
+ROLING: Xulosa. Kun yakuni. Aynan 3 qator yoz:
+✅ G'alaba: bitta eng yaxshi natija
+⚠️ To'siq: bitta asosiy muammo
+🔧 Ertaga: bitta aniq tuzatish
+So'ng 4-qator: "🛡 Rad etilgan dalillar: N ta" (N — ma'lumotdagi `rejected_proofs`). Boshqa narsa yozma.
+""",
+    "kotib": AGENT_COMMON + """
+ROLING: Kotib. Foydalanuvchi xabaridan tez va aniq amallarni chiqar (vazifa va jadval yozuvchisi).
+Muhim: "bajardim/tugatdim" degan da'vo ham faqat complete_task amali; uni tizim alohida tekshiradi (anti-cheat),
+sen hech qachon vazifani o'zing "Done" deb tasdiqlama va token yozuvi qo'shma.
+Faqat shu JSON formatda javob ber:
+{
+  "actions": [
+    {"type": "add_task", "task_name": "...", "planned_mins": 45, "context": "Kompyuter-Fokus | Yo'lda-Avtobus | Telefon-Yengil", "status": "To Do"},
+    {"type": "complete_task", "page_id": "...", "task_name": "...", "actual_mins": 60},
+    {"type": "update_schedule", "op": "cancel | add | set_time | set_transit", "scope": "today | permanent",
+     "day": "mon|tue|wed|thu|fri|sat|sun yoki null",
+     "block_type": "work | university | arabic | commute_bus | walking | golden_focus | light_study | social_rest",
+     "start": "HH:MM", "end": "HH:MM", "label": "", "minutes": 50}
+  ],
+  "coach_reply": "1 qisqa gap: nima yozildi"
+}
+page_id faqat berilgan `today_tasks` ro'yxatidan olinadi. Amal kerak bo'lmasa "actions" bo'sh bo'lsin.
+""",
+}
+
+
+def _compact_dashboard(data: dict[str, Any]) -> dict[str, Any]:
+    """The part of get_dashboard_data() an agent needs (no 90-day heatmap, no per-app chart data)."""
+    today = data.get("today") or {}
+    streak = data.get("streak") or {}
+    return {
+        "locked": data.get("locked"), "lock_reason": data.get("lock_reason"), "pending_task": data.get("pending_task"),
+        "balance": data.get("balance"),
+        "today": {k: today.get(k) for k in (
+            "focus_mins", "distract_mins", "commute_walking_mins", "commute_bus_mins", "goal_mins",
+            "requirement", "max_distract_mins", "tasks", "streak_rules")},
+        "weekly_goals": [{k: g.get(k) for k in ("goal", "actual", "target")} for g in data.get("weekly_goals") or []],
+        "streak": {k: streak.get(k) for k in ("current_streak", "best_streak", "freeze_shields", "max_freeze_shields")},
+        "device_health": data.get("device_health"),
+    }
+
+
+async def build_agent_context(role: str) -> dict[str, Any]:
+    """Live data for a role (lazy imports: strategist stays importable without Notion/anti-cheat)."""
+    import notion_service as ns
+
+    if role == "strateg":
+        ctx = await ns.get_strategist_context()
+        time_ctx, _ = await get_time_context_and_slots(ctx.get("today_tasks"))
+        return {"now": time_ctx["now"], "time": time_ctx, "strategist": ctx}
+    if role == "kotib":
+        tasks = await ns.get_today_tasks(include_future=False)
+        return {"today_tasks": [{k: t.get(k) for k in ("id", "name", "status", "mins", "context")} for t in tasks]}
+    import anti_cheat
+
+    data = _compact_dashboard(await ns.get_dashboard_data())
+    data["rejected_proofs"] = await asyncio.to_thread(anti_cheat.rejected_today, ns.token_day())
+    return data
+
+
+async def run_agent(
+    role: str,
+    user_message: str = "",
+    ai_client: Any = None,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run one of the four agent roles. Returns {"role", "reply", "actions"} (+ "error" when the AI failed).
+
+    strateg    — time-aware plan around prayer/work/university/commute (deep model).
+    nazoratchi — short, firm accountability check (fast model).
+    xulosa     — 1 win, 1 bottleneck, 1 fix for tomorrow + today's anti-cheat rejection count (deep model).
+    kotib      — fast task/schedule logger: returns structured `actions` for the caller to execute through
+                 the anti-cheat gate (fast model, JSON).
+    `context` replaces the live data (the 22:15 audit passes its own numbers).
+    """
+    role = (role or "").strip().lower()
+    if role not in AGENT_ROLES:
+        raise ValueError("unknown agent role %r (expected one of %s)" % (role, ", ".join(AGENT_ROLES)))
+    from ai_service import generate_ai_response, parse_json
+
+    try:
+        if context is None:
+            context = await build_agent_context(role)
+        message = (user_message or "").strip() or AGENT_DEFAULT_MESSAGES[role]
+        prompt = "%s\n\nMA'LUMOT (jonli, JSON):\n%s\n\nFOYDALANUVCHI: %s" % (
+            AGENT_PROMPTS[role], json.dumps(context, ensure_ascii=False, default=str), message)
+        text = await generate_ai_response(
+            ai_client or _get_ai_client(), [prompt], deep_strategy=AGENT_DEEP[role], json_mode=(role == "kotib"),
+        )
+        if role == "kotib":
+            data = parse_json(text)
+            actions = [a for a in (data.get("actions") or []) if isinstance(a, dict)]
+            return {"role": role, "reply": str(data.get("coach_reply") or "").strip(), "actions": actions}
+        return {"role": role, "reply": text.strip(), "actions": []}
+    except Exception as exc:
+        log.exception("agent %s failed", role)
+        return {"role": role, "reply": "", "actions": [], "error": "%s: %s" % (type(exc).__name__, exc)}

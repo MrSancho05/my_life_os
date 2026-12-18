@@ -29,6 +29,7 @@ from notion_service import (
 )
 from planner import propose_plan, save_placed_tasks
 from strategist import (
+    run_agent,
     format_placed,
     format_prayers,
     format_slots,
@@ -226,15 +227,22 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
     except Exception:
         log.exception("reading verification_log failed")
         rejected = 0
-    verdict = await _deep_text(
-        ai_client,
-        "Sen qattiqqo'l, lekin adolatli shaxsiy hayot strategisan. Kun yakuni: "
-        f"bajarildi {len(done)}, bajarilmadi {len(unfinished)}, tasdiqlangan fokus {focus_mins} daq, "
-        f"chalg'ish {distract_mins} daq, yo'l {walking + bus} daq, jazo -{penalty} daq, "
-        f"token balansi {balance} daq, strek {streak_word}, "
-        f"anti-cheat: rad etilgan dalillar {rejected} ta. "
-        "O'zbek tilida 2 gapli aniq hukm va ertangi kun uchun bitta ko'rsatma yoz. Markdown ishlatma.",
+    # Xulosa agent: 1 win, 1 bottleneck, 1 fix for tomorrow + today's anti-cheat rejections.
+    xulosa = await run_agent(
+        "xulosa",
+        "Kun yakuni — qisqa xulosa yoz.",
+        ai_client=ai_client,
+        context={
+            "date": date_str,
+            "done_tasks": len(done), "unfinished_tasks": len(unfinished),
+            "verified_focus_mins": focus_mins, "distraction_mins": distract_mins,
+            "commute_mins": walking + bus, "penalty_mins": penalty,
+            "token_balance": balance, "streak": streak_word,
+            "unfinished_names": [t["name"] for t in unfinished][:5],
+            "rejected_proofs": rejected,
+        },
     )
+    verdict = xulosa["reply"]
     if not verdict:
         verdict = "Reja bajarildi." if tasks and not unfinished else "Reja bajarilmadi. Ertaga qattiqroq."
 

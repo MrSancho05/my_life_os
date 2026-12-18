@@ -11,12 +11,15 @@ from aiohttp import web
 from dotenv import load_dotenv
 
 import anti_cheat
+import strategist
 from notion_service import (
     BUS_NUDGE_TEXT,
+    GOALS,
     get_dashboard_data,
     get_lock_state,
     get_token_balance,
     log_telemetry_event,
+    record_device_ping,
 )
 
 load_dotenv()
@@ -53,11 +56,39 @@ def _secret_ok(request: web.Request) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
+def _ping_device(request: web.Request) -> str | None:
+    """Which device an authenticated request comes from: the X-Device header, or MacroDroid's user agent."""
+    declared = request.headers.get("X-Device", "").strip().lower()
+    if declared in VALID_DEVICES:
+        return declared
+    if "macrodroid" in request.headers.get("User-Agent", "").lower():
+        return "phone"
+    return None
+
+
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
-    if request.path.startswith("/api/") and not _secret_ok(request):
-        return web.json_response({"error": "unauthorized"}, status=401)
+    if request.path.startswith("/api/"):
+        if not _secret_ok(request):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        device = _ping_device(request)
+        if device:  # a live client counts as "connected" even while it only polls /api/token-balance
+            try:
+                await asyncio.to_thread(record_device_ping, device)
+            except Exception:
+                log.exception("recording the %s ping failed", device)
     return await handler(request)
+
+
+async def handle_healthz(request: web.Request) -> web.Response:
+    """Unauthenticated liveness probe (used by scripts/sync_tunnel_url.sh and the tunnel check)."""
+    return web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+async def handle_rules(request: web.Request) -> web.Response:
+    """rules.json (anti-cheat thresholds, proof rules, Notion neutrality) plus the five real goals."""
+    rules = await asyncio.to_thread(strategist.load_rules)
+    return web.json_response(dict(rules, goals=list(GOALS)), headers={"Cache-Control": "no-store"})
 
 
 def _bad(message: str) -> web.Response:
@@ -245,7 +276,9 @@ async def handle_webapp(request: web.Request) -> web.Response:
         content_type="text/html",
         charset="utf-8",
         headers={
-            "Cache-Control": "no-store",
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
             # The page URL carries ?secret=; never leak it to the CDN through the Referer header.
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
@@ -256,6 +289,8 @@ async def handle_webapp(request: web.Request) -> web.Response:
 def create_webhook_app(bot: Bot) -> web.Application:
     app = web.Application(middlewares=[auth_middleware])
     app[BOT_KEY] = bot
+    app.router.add_get("/healthz", handle_healthz)
+    app.router.add_get("/api/rules", handle_rules)
     app.router.add_post("/api/activity", handle_activity)
     app.router.add_get("/api/token-balance", handle_token_balance)
     app.router.add_get("/api/dashboard", handle_dashboard)

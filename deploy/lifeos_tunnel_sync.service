@@ -1,0 +1,11 @@
+[Unit]
+Description=Sync the LifeOS Cloudflare quick-tunnel URL (port 8085) into the bot
+After=network-online.target life_os_bot.service cloudflared-lifeos.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# root: needs to read the tunnel's journal and restart services without sudo prompts
+User=root
+ExecStart=/bin/bash /home/opc/life_os_bot/scripts/sync_tunnel_url.sh
+TimeoutStartSec=120

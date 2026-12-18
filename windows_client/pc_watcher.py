@@ -34,7 +34,7 @@ AW_URL = "http://localhost:5600/api/0"
 GOAL_ML = "ML & Career"
 GOAL_UNI = "Universitet (80/20)"
 GOAL_ENG = "Texnik Ingliz tili"
-# Notion is a system utility, not a goal: 10 min/day with zero reward, then a distraction.
+# Notion is a neutral system utility, not a goal: no reward, no penalty and no daily cap.
 NOTION_UTILITY = "Notion-Utility"
 
 ML_APPS = {"code.exe", "pycharm64.exe", "cursor.exe"}
@@ -61,7 +61,6 @@ SYSTEM_APPS = {
 PROTECTED_APPS = SYSTEM_APPS
 
 TELEGRAM_GRACE_SECONDS = 180   # free Telegram time per visit; resets when you leave Telegram
-NOTION_CAP_SECONDS = 600       # Notion utility allowance per day (10 min), then distraction
 DAY_START_HOUR = 6             # the day rolls over at 06:00, like the server's token day
 
 POLL_SECONDS = 10
@@ -195,7 +194,7 @@ def local_day(now=None):
 
 # --------------------------------------------------------------------------- server
 def _headers():
-    return {"X-Webhook-Secret": WEBHOOK_SECRET}
+    return {"X-Webhook-Secret": WEBHOOK_SECRET, "X-Device": "pc"}
 
 
 def get_token_balance():
@@ -254,7 +253,7 @@ def kill_app(app):
 def new_state():
     return {
         "day": local_day(),
-        "notion_secs": 0.0,     # Notion utility seconds used today (cap: NOTION_CAP_SECONDS)
+        "notion_secs": 0.0,     # Notion utility seconds seen today (informational only, no cap)
         "telegram_secs": 0.0,   # seconds of the current Telegram visit (grace: TELEGRAM_GRACE_SECONDS)
         "focus": {},            # goal -> {"secs", "app", "title"}
         "utility": {"secs": 0.0, "app": "notion.exe", "title": ""},  # banked Notion seconds
@@ -425,15 +424,10 @@ def process_window(state, window, elapsed):
         if over > 0:
             handle_distraction(state, app, title, over)
     elif kind == "utility":
-        allowed = max(0.0, NOTION_CAP_SECONDS - state["notion_secs"])
-        used = min(elapsed, allowed)
-        if used > 0:
-            state["notion_secs"] += used
-            bank = state["utility"]
-            bank["secs"] += used
-            bank["app"], bank["title"] = app, title
-        if elapsed - used > 0:  # past the daily Notion cap
-            handle_distraction(state, app, title, elapsed - used)
+        state["notion_secs"] += elapsed
+        bank = state["utility"]
+        bank["secs"] += elapsed
+        bank["app"], bank["title"] = app, title
     elif kind == "focus":
         bank_focus(state, goal, app, title, elapsed)
     elif kind == "distraction":

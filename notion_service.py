@@ -291,9 +291,8 @@ GOAL_BADGES = {
 UNAPPROVED = "Unapproved"
 COMMUTE_BUS = "Commute-Bus"
 COMMUTE_WALKING = "Commute-Walking"
-# Notion is a system utility, NOT a goal: up to 10 min/day, zero reward, then a distraction.
+# Notion is a neutral system utility, NOT a goal: zero reward, zero penalty, no daily cap.
 NOTION_UTILITY = "Notion-Utility"
-NOTION_DAILY_CAP = 10
 # Offline routines checked off in Telegram credit Ibodat va Intizom (device "routine" is internal only).
 ROUTINE_DEVICE = "routine"
 ROUTINE_CREDIT_MINUTES = 15
@@ -505,6 +504,16 @@ def _ensure_db() -> None:
                     """
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_verification_day ON verification_log (date, task_id, result)")
+                # Persistent reply-keyboard bookkeeping: the layout signature each user last received.
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_state (
+                        user_id INTEGER PRIMARY KEY,
+                        last_kb_sig TEXT,
+                        updated_at TEXT
+                    )
+                    """
+                )
                 _migrate_legacy_telemetry(conn)
                 _migrate_goal_names(conn)
         _db_ready = True
@@ -550,14 +559,14 @@ def classify_activity(
     category: str,
     goal: str | None,
     mode: str | None,
-    notion_mins_today: int | None = None,
+    notion_mins_today: int | None = None,  # accepted for backward compatibility; Notion has no cap
 ) -> tuple[str, str]:
     """Strict 1-Goal-1-App classification -> (category, goal_name), mapped onto the real Top-5 goals.
 
     * commute keeps its own category: ("commute", "Commute-Bus" | "Commute-Walking").
     * a checked-off Telegram routine (internal device "routine") is Ibodat va Intizom.
     * an approved app (code.exe, quizlet, ...) is focus for its goal, whatever the window title.
-    * Notion is a utility, not a goal: ("utility", "Notion-Utility") for 10 min/day, then a distraction.
+    * Notion is a neutral utility, not a goal: always ("utility", "Notion-Utility"), with no daily cap.
       It wins over title keywords, so a Notion page titled "pytorch notes" never becomes focus.
     * an approved app/title is focus for exactly one goal; the client's `goal` only breaks ties.
     * anything else is ("distraction", "Unapproved").
@@ -571,9 +580,6 @@ def classify_activity(
     if by_app:
         return ("focus", goal if goal in by_app else by_app[0])
     if is_notion(app, title):
-        used = notion_mins_today if notion_mins_today is not None else _notion_minutes(token_day())
-        if used >= NOTION_DAILY_CAP:
-            return ("distraction", UNAPPROVED)
         return ("utility", NOTION_UTILITY)
     matched = match_goals(app, title)
     if not matched:
@@ -758,7 +764,7 @@ async def log_telemetry_event(
     """Classify (1-Goal-1-App), store in activity_logs and apply token effects.
 
     focus: every full 15 focus minutes of the day earns +5 reward minutes.
-    utility (Notion): stored for analytics only, zero reward; past 10 min/day it is a distraction.
+    utility (Notion): neutral — stored for analytics only, no reward, no penalty, no daily cap.
     distraction: deducted at once via one consolidated "Auto-Distraction (PC/Phone)" row per day.
     commute: never touches tokens; bus time can trigger a Quizlet nudge (at most once per 2 hours).
     A repeated event_id is stored once and never counted twice.
@@ -781,10 +787,6 @@ async def log_telemetry_event(
         )
 
         parts = [(final_category, goal_name, minutes)]
-        if final_category == "utility":
-            allowed = max(0, NOTION_DAILY_CAP - notion_today)
-            if minutes > allowed:  # split at the daily cap: the rest of the chunk is a distraction
-                parts = [("utility", NOTION_UTILITY, allowed), ("distraction", UNAPPROVED, minutes - allowed)]
         stamp = _utc_stamp(now)
         rows = [
             (stamp, day, device, app, title[:300], cat, name, mins,
@@ -816,6 +818,64 @@ async def log_telemetry_event(
         and before_distraction // DISTRACTION_NOTIFY_BLOCK
         < effects["distraction_total"] // DISTRACTION_NOTIFY_BLOCK,
     }
+
+
+# --------------------------------------------------------------------------- device health
+
+DEVICE_PING_DEVICES = ("pc", "phone")
+
+
+def record_device_ping(device: str) -> None:
+    """Remember that an authenticated client of `device` just called the API (e.g. MacroDroid's balance poll)."""
+    if device not in DEVICE_PING_DEVICES:
+        return
+    _ensure_db()
+    with closing(_connect()) as conn:
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                ("ping:" + device, _utc_stamp(datetime.now(timezone.utc))),
+            )
+
+
+def _health_entry(stamp: str | None, now: datetime) -> tuple[str | None, int | None]:
+    if not stamp:
+        return None, None
+    try:
+        seen = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None, None
+    return seen.astimezone(TZ).strftime("%Y-%m-%d %H:%M:%S"), max(0, int((now - seen).total_seconds() // 60))
+
+
+def get_device_health(now: datetime | None = None) -> dict[str, Any]:
+    """Last time each data source was heard from (activity events or authenticated pings).
+
+    pc / phone: newest activity row of that device or API ping; commute: newest commute row.
+    Keys: {pc,phone,commute}_last_seen (Asia/Tashkent "YYYY-MM-DD HH:MM:SS" or None) and
+    {pc,phone,commute}_mins_ago (int or None).
+    """
+    _ensure_db()
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    with closing(_connect()) as conn:
+        def newest(sql: str, args: tuple = ()) -> str | None:
+            row = conn.execute(sql, args).fetchone()
+            return row[0] if row and row[0] else None
+
+        stamps: dict[str, str | None] = {}
+        for device in DEVICE_PING_DEVICES:
+            candidates = [
+                newest("SELECT MAX(ts) FROM activity_logs WHERE device = ?", (device,)),
+                newest("SELECT value FROM meta WHERE key = ?", ("ping:" + device,)),
+            ]
+            stamps[device] = max((c for c in candidates if c), default=None)
+        stamps["commute"] = newest("SELECT MAX(ts) FROM activity_logs WHERE category = 'commute'")
+    health: dict[str, Any] = {}
+    for name in ("pc", "phone", "commute"):
+        seen, ago = _health_entry(stamps[name], now)
+        health[name + "_last_seen"] = seen
+        health[name + "_mins_ago"] = ago
+    return health
 
 
 async def get_recent_focus_minutes(hours: int = 2, device: str | None = None) -> int:
@@ -1060,7 +1120,6 @@ def _dashboard_stats(today: str) -> dict[str, Any]:
             "commute_walking_mins": today_bucket["walking"],
             "commute_bus_mins": today_bucket["bus"],
             "notion_utility_mins": today_bucket["utility"],
-            "notion_utility_cap": NOTION_DAILY_CAP,
             "max_distract_mins": MAX_DISTRACT_FOR_STREAK,
             "goal_mins": {goal: today_bucket[GOAL_KEYS[goal]] for goal in GOALS},
             "requirement": dict(zip(("focus", "ml"), streak_requirement(end))),
@@ -1100,7 +1159,7 @@ async def get_dashboard_data() -> dict[str, Any]:
     today = stats["today"]
     today["tasks"] = [
         {"id": t["id"], "name": t["name"], "status": t["status"], "mins": t["mins"],
-         "is_priority": is_priority_task(t)}
+         "is_priority": is_priority_task(t), "start": t.get("start"), "goal": t.get("goal")}
         for t in tasks
     ]
     priority = [t for t in today["tasks"] if t["is_priority"]]
@@ -1117,11 +1176,18 @@ async def get_dashboard_data() -> dict[str, Any]:
         "distraction": {"actual": today["distract_mins"], "limit": MAX_DISTRACT_FOR_STREAK,
                         "ok": today["distract_mins"] <= MAX_DISTRACT_FOR_STREAK},
     }
+    try:
+        device_health = await asyncio.to_thread(get_device_health)
+    except Exception as exc:
+        log.exception("dashboard: device health failed")
+        errors.append("device_health: %s" % exc)
+        device_health = {}
     return {
         "balance": lock.get("balance"),
         "locked": lock.get("locked"),
         "lock_reason": lock.get("lock_reason"),
         "pending_task": lock.get("pending_task"),
+        "device_health": device_health,
         **stats,
         "generated_at": datetime.now(TZ).strftime("%Y-%m-%d %H:%M"),
         "errors": errors,

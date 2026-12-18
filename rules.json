@@ -1,4 +1,11 @@
 {
+  "notion": {
+    "role": "neutral",
+    "restricted": false,
+    "reward": 0,
+    "penalty": 0,
+    "note": "Notion — neytral yordamchi vosita: mukofot ham, jazo ham, kunlik vaqt cheklovi ham yo'q."
+  },
   "anti_cheat": {
     "min_telemetry_ratio": 0.7,
     "repeat_reject_penalty": -10,

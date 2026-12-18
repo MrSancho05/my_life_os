@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import uuid
-from urllib.parse import quote
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -23,24 +22,45 @@ from google import genai
 from google.genai import types
 
 import anti_cheat
+import lifeos_ui
 import routines
 from ai_service import generate_ai_response, parse_json
+from lifeos_ui import (
+    BTN_AGENT,
+    BTN_DASH,
+    BTN_GOALS,
+    BTN_STATUS,
+    BTN_TODAY,
+    build_agent_keyboard,
+    build_done_keyboard,
+    build_main_reply_keyboard,
+    compute_kb_sig,
+    format_goal_view,
+    format_status,
+    format_today_view,
+)
 from notion_service import (
+    _dashboard_stats,
     add_task_to_notion,
     add_token_or_penalty,
     credit_routine_checklist,
+    get_dashboard_data,
     get_strategist_context,
     get_today_tasks,
+    token_day,
     update_task_status,
 )
 from planner import propose_plan, render_plan, save_placed_tasks
 from scheduler import create_scheduler
 from strategist import (
+    AGENT_ROLES,
     format_prayers,
     format_slots,
     get_time_context_and_slots,
+    run_agent,
     update_schedule_from_user,
 )
+from webapp_url import build_webapp_url, get_active_webapp_url
 from webhook_server import start_webhook_server
 
 load_dotenv()
@@ -51,10 +71,12 @@ TZ = ZoneInfo("Asia/Tashkent")
 
 PC_CONTEXT = "Kompyuter-Fokus"
 PLAN_TTL = timedelta(minutes=45)
-PUBLIC_URL = os.getenv("PUBLIC_URL", "http://130.192.48.190:8085")
+KOTIB_TTL = timedelta(minutes=10)
 
 # /plan proposals waiting for the "create in Notion" button: id -> {"placed": [...], "expires": datetime}
 PENDING_PLANS: dict = {}
+# While set (and in the future), plain text messages go to the Kotib agent (fast task/schedule logger).
+_kotib_until: datetime | None = None
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -237,21 +259,16 @@ DASHBOARD_BUTTON_TEXT = "🚀 LIFE OS COMMAND CENTER"
 MENU_BUTTON_TEXT = "📊 LifeOS"
 
 
-def dashboard_url() -> str | None:
-    """{PUBLIC_URL}/webapp?secret=..., or None when WEBHOOK_SECRET is not configured."""
-    secret = os.getenv("WEBHOOK_SECRET", "")
-    if not secret:
-        return None
-    return "%s/webapp?secret=%s" % (PUBLIC_URL.rstrip("/"), quote(secret, safe=""))
-
-
 def build_dashboard_keyboard() -> InlineKeyboardMarkup | None:
-    """Mini App button. Telegram only accepts web_app buttons over https; over http a plain URL
-    button is used instead (it opens in the browser) so Telegram never answers BUTTON_URL_INVALID."""
-    url = dashboard_url()
-    if url is None:
+    """Mini App button built from build_webapp_url() (fresh tunnel URL, cache-busting ?v=, secret).
+
+    Telegram only accepts web_app buttons over https; over http a plain URL button is used instead
+    (it opens in the browser) so Telegram never answers BUTTON_URL_INVALID. None without WEBHOOK_SECRET.
+    """
+    if not os.getenv("WEBHOOK_SECRET"):
         return None
-    if PUBLIC_URL.lower().startswith("https://"):
+    url = build_webapp_url()
+    if url.lower().startswith("https://"):
         button = InlineKeyboardButton(text=DASHBOARD_BUTTON_TEXT, web_app=WebAppInfo(url=url))
     else:
         button = InlineKeyboardButton(text=DASHBOARD_BUTTON_TEXT, url=url)
@@ -263,22 +280,42 @@ async def setup_menu_button() -> None:
 
     Set for the admin's chat only: the URL carries the webhook secret, so other users must never see it.
     """
-    url = dashboard_url()
-    if url is None or not PUBLIC_URL.lower().startswith("https://"):
-        logging.getLogger(__name__).info("Menu button skipped (needs https PUBLIC_URL and WEBHOOK_SECRET)")
+    if not os.getenv("WEBHOOK_SECRET") or not get_active_webapp_url().lower().startswith("https://"):
+        logging.getLogger(__name__).info("Menu button skipped (needs an https URL and WEBHOOK_SECRET)")
         return
     try:
         await bot.set_chat_menu_button(
-            chat_id=ADMIN_ID, menu_button=MenuButtonWebApp(text=MENU_BUTTON_TEXT, web_app=WebAppInfo(url=url))
+            chat_id=ADMIN_ID,
+            menu_button=MenuButtonWebApp(text=MENU_BUTTON_TEXT, web_app=WebAppInfo(url=build_webapp_url())),
         )
     except Exception:
         logging.getLogger(__name__).exception("set_chat_menu_button failed")
+
+
+async def send_main_keyboard(chat_id: int) -> None:
+    """Send the persistent 5-button keyboard (silently) and remember which layout this user now has."""
+    await bot.send_message(
+        chat_id, lifeos_ui.KB_REFRESH_TEXT, reply_markup=build_main_reply_keyboard(), disable_notification=True
+    )
+    await asyncio.to_thread(lifeos_ui.set_last_kb_sig, chat_id, compute_kb_sig())
+
+
+async def on_startup() -> None:
+    """Menu button for the current URL, then ONE silent keyboard message per user whose layout/URL changed."""
+    await setup_menu_button()
+    try:
+        sent = await lifeos_ui.sync_keyboards(bot, ADMIN_ID)
+        logging.getLogger(__name__).info("keyboard sync: %d user(s) updated", sent)
+    except Exception:
+        logging.getLogger(__name__).exception("keyboard sync failed")
 
 
 @dp.message(Command("start", "status"))
 async def cmd_status(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
+    if (message.text or "").startswith("/start"):
+        await send_main_keyboard(message.chat.id)
     keyboard = build_dashboard_keyboard()
     tasks = await get_today_tasks()
     if not tasks:
@@ -298,6 +335,133 @@ async def cmd_status(message: Message):
         rows.extend(keyboard.inline_keyboard)
     markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     await message.answer("\n".join(lines), reply_markup=markup)
+
+
+@dp.message(Command("kb"))
+async def cmd_keyboard(message: Message):
+    """Force-send the persistent keyboard (e.g. after Telegram dropped it)."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    await send_main_keyboard(message.chat.id)
+
+
+# --------------------------------------------------------------------------- the 5 persistent buttons
+# Registered before the generic text handler, so a button press is never mistaken for a proof or a chat.
+
+def _end_kotib_mode() -> None:
+    global _kotib_until
+    _kotib_until = None
+
+
+async def _menu_failed(message: Message, what: str) -> None:
+    logging.getLogger(__name__).exception("%s failed", what)
+    await message.answer("⚠️ Hozir Notion bilan bog'lanib bo'lmadi. Birozdan keyin qayta urining.")
+
+
+@dp.message(F.text == BTN_TODAY)
+async def on_btn_today(message: Message):
+    """Single focus: the one task to do now (a [!] first), the rest hidden behind a count."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    _end_kotib_mode()
+    try:
+        tasks = await get_today_tasks(include_future=False)
+        pending = await asyncio.to_thread(anti_cheat.get_pending_proof, ADMIN_ID)
+    except Exception:
+        await _menu_failed(message, "today view")
+        return
+    text, task = format_today_view(tasks, pending)
+    await message.answer(text, reply_markup=build_done_keyboard(task))
+
+
+@dp.message(F.text == BTN_STATUS)
+async def on_btn_status(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    _end_kotib_mode()
+    try:
+        data = await get_dashboard_data()
+        pending = await asyncio.to_thread(anti_cheat.get_pending_proof, ADMIN_ID)
+    except Exception:
+        await _menu_failed(message, "status view")
+        return
+    await message.answer(format_status(data, pending))
+
+
+@dp.message(F.text == BTN_GOALS)
+async def on_btn_goals(message: Message):
+    """Single focus: the top remaining goal with the exact minutes to spend today (SQLite only, no Notion)."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    _end_kotib_mode()
+    try:
+        stats = await asyncio.to_thread(_dashboard_stats, token_day())
+    except Exception:
+        await _menu_failed(message, "goals view")
+        return
+    await message.answer(format_goal_view(stats))
+
+
+@dp.message(F.text == BTN_AGENT)
+async def on_btn_agent(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    _end_kotib_mode()
+    await message.answer(
+        "🧠 Qaysi rol bilan ishlaymiz?\n"
+        "🧭 Strateg — vaqtni rejalash\n🛡 Nazoratchi — qat'iy hisob\n"
+        "📈 Xulosa — kun yakuni\n✍️ Kotib — vazifa/jadval yozuvchi",
+        reply_markup=build_agent_keyboard(),
+    )
+
+
+@dp.message(F.text == BTN_DASH)
+async def on_btn_dashboard(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    _end_kotib_mode()
+    keyboard = build_dashboard_keyboard()
+    if keyboard is None:
+        await message.answer("⚠️ .env faylida WEBHOOK_SECRET sozlanmagan.")
+        return
+    await message.answer("📊 Dashboard — bir bosishda oching:", reply_markup=keyboard)
+
+
+@dp.callback_query(F.data.startswith("agent:"))
+async def on_agent_button(cb: CallbackQuery):
+    global _kotib_until
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer()
+        return
+    role = cb.data.split(":", 1)[1]
+    if role not in AGENT_ROLES or cb.message is None:
+        await cb.answer()
+        return
+    if role == "kotib":
+        _kotib_until = datetime.now(TZ) + KOTIB_TTL
+        await cb.answer("✍️ Kotib")
+        await cb.message.answer(
+            "✍️ Kotib tayyor. Vazifa yoki jadval o'zgarishini yozing (masalan: «ertaga 10:00 da Kaggle, 45 daq»). "
+            "Chiqish: pastdagi tugmalardan birini bosing."
+        )
+        return
+    await cb.answer("⏳")
+    wait = await cb.message.answer("⏳ Agent o'ylamoqda...")
+    result = await run_agent(role, ai_client=ai_client)
+    text = result["reply"] or "⚠️ Agent hozir javob bermadi. Birozdan keyin qayta urining."
+    await wait.edit_text(text[:4000])
+
+
+async def run_kotib(text: str) -> str:
+    """Kotib: the model extracts actions; they run through the same anti-cheat-gated executor as chat."""
+    global _kotib_until
+    result = await run_agent("kotib", text, ai_client=ai_client)
+    if result.get("error"):
+        return "⚠️ Kotib hozir javob bermadi. Qayta yuboring."
+    _kotib_until = datetime.now(TZ) + KOTIB_TTL  # sliding window: keep logging
+    tasks = await get_today_tasks()
+    notes = await execute_actions({"actions": result["actions"]}, tasks)
+    return _with_warnings(result["reply"] or "Yozildi.", notes)
 
 
 @dp.callback_query(F.data.startswith("done:"))
@@ -499,6 +663,8 @@ async def handle_text(message: Message):
         outcome = await anti_cheat.handle_proof(ADMIN_ID, text=message.text, ai_client=ai_client)
         if outcome is not None:
             reply = outcome["message"]
+        elif _kotib_until is not None and datetime.now(TZ) <= _kotib_until:
+            reply = await run_kotib(message.text)
         else:
             result, tasks = await process_with_gemini(user_text=message.text)
             reply = await _answer(result, tasks)
@@ -513,7 +679,7 @@ async def main():
     logging.basicConfig(level=logging.INFO)
     scheduler = create_scheduler(bot, ai_client)
     runner = await start_webhook_server(bot)
-    await setup_menu_button()
+    await on_startup()
     scheduler.start()
     try:
         await dp.start_polling(bot)

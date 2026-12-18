@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the LifeOS tunnel URL every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+AccuracySec=10s
+Unit=lifeos_tunnel_sync.service
+
+[Install]
+WantedBy=timers.target

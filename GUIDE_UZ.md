@@ -83,8 +83,19 @@ Qoidalar:
 - Vazifalar (Tasks), maqsadlar, tokenlar va kunlik log (Daily Log) shu yerda saqlanadi.
 - Notion — **maqsad emas, faqat yordamchi vosita** (pastda batafsil).
 
+**Pastki 5 ta doimiy tugma:**
+| Tugma | Nima qiladi |
+|---|---|
+| 📋 Bugun | Bitta eng muhim vazifa (`[!]` birinchi), qolganlari "Navbatda yana N ta" deb yashiriladi. Ostida **✓ Bajarildi** (anti-cheat orqali). |
+| ⚡ Holat | Qulf holati va sababi, balans, bugungi fokus/yo'l/chalg'ish, strek va qalqonlar, qurilmalar oxirgi marta qachon ko'ringanligi, bugungi fokus maqsadi. |
+| 🎯 Maqsadlar | Hozir ustuvor bitta maqsad va bugun aniq necha daqiqa kerakligi; qolganlari soni. |
+| 🧠 Agent | 4 rol: 🧭 Strateg, 🛡 Nazoratchi, 📈 Xulosa, ✍️ Kotib. |
+| 📊 Dashboard | Panelni ochadi. |
+- Tugmalar yo'qolsa yoki eskirsa: `/kb` yuboring. Bot yangilanganda (yoki tunnel manzili o'zgarganda) tugmalar **jimgina**, bitta xabar bilan o'zi yangilanadi.
+- **✍️ Kotib** — 10 daqiqa davomida yozgan/aytgan narsangiz vazifa yoki jadval o'zgarishiga aylanadi. Kotib vazifani o'zi "bajarildi" qila olmaydi va token bera olmaydi.
+
 **Dashboard (panel):**
-- Panelni ochish uchun botdagi "🚀 LIFE OS COMMAND CENTER" tugmasini bosing.
+- Panelni ochish uchun botdagi "📊 Dashboard" yoki "🚀 LIFE OS COMMAND CENTER" tugmasini bosing.
 - ⚠️ Agar serverda `PUBLIC_URL` `http://` bilan boshlansa, panel **brauzerda** ochiladi.
 - Telegram ichida, to'liq ekranda ochilishi uchun `https://` manzil kerak. Telegram `http` bilan Mini App ochishga ruxsat bermaydi.
 - Pastki chap burchakdagi doimiy "Menu" tugmasi ham faqat `https` bo'lganda paydo bo'ladi.
@@ -111,9 +122,8 @@ Muhim nozikliklar:
 - **VS Code har doim ML hisoblanadi**, qaysi fayl ochiq bo'lishidan qat'i nazar.
 - Ilovaning o'zi ruxsat berilgan bo'lsa (masalan, `code.exe`), oyna sarlavhasi muhim emas.
 - **Notion = yordamchi vosita, maqsad emas.**
-  - Kuniga **10 daqiqa** bepul: na token beradi, na oladi.
-  - 10 daqiqadan keyin Notion oddiy **chalg'ish** bo'ladi (−1 token/daqiqa).
-  - Panelda "Notion — yordamchi vosita" qatori bugun necha daqiqa ishlatganingizni ko'rsatadi.
+  - **Cheklovsiz**: na token beradi, na oladi — vaqt limiti yo'q, hech qachon chalg'ishga aylanmaydi.
+  - (Eski "kuniga 10 daqiqa" qoidasi bekor qilingan. `rules.json` da `notion` — neutral.)
 - **Telegram (PC'da):**
   - Har kirganingizda **3 daqiqa bepul**.
   - 3 daqiqadan oshsa, ortiqcha vaqt chalg'ish hisoblanadi.
@@ -138,7 +148,7 @@ Muhim nozikliklar:
 | Vazifa **tasdiqlansa** (telemetriya, dalil yoki halol Ibodat tasdig'i) | **+5 token** |
 | Bir vazifaning dalili bir kunda **2-marta va undan ko'p** rad etilsa | har rad uchun **−10 token** |
 | Avtobus / piyoda yo'l | **0** — na qo'shiladi, na yechiladi |
-| Notion (birinchi 10 daqiqa) | **0** |
+| Notion (har qancha) | **0** |
 
 **Kun soat 06:00 da boshlanadi**, yarim tunda emas.
 - 06:00 da faqat **qarz** (minus balans) o'chiriladi.
@@ -282,20 +292,14 @@ Panelning "Bugungi 3 qoida" kartasida qaysi qoida bajarilgani (✓) yoki bajaril
 - Seshanba, Chorshanba va Yakshanba kechqurun — **"Oltin fokus oynasi"**. ML uchun eng yaxshi vaqt.
 
 **Panelni (dashboard) qanday ishlatish:**
-- Telefonda pastda 4 ta bo'lim bor:
-  - **ASOSIY** — qulf holati, token reaktori, bugungi missiyalar, vaqt taqsimoti.
-  - **MAQSAD** — Top-5 maqsadlar bo'yicha haftalik progress va top ilovalar.
-  - **DINAMIKA** — 7 yoki 30 kunlik grafik va yo'l vaqti.
-  - **STREK** — strek, qalqonlar, 3 qoida, 90 kunlik xarita.
-- Katta ekranda (kompyuter, planshet) hammasi bitta ekranda ko'rinadi.
-- Vazifani tugatgach, yonidagi **"Bajarildi"** tugmasini bosing.
-  - Telemetriya yetarli bo'lsa: yashil to'lqin, "+5 TOKEN" va telefon titraydi.
-  - Yetmasa: sariq "DALIL KERAK" oynasi chiqadi, tugma "Qayta tekshir" bo'ladi. "📎 Telegram'da dalil yuborish" tugmasi sizni botga qaytaradi.
+- Pastda atigi 2 ta bo'lim bor:
+  - **Bugun** — OCHIQ / QULFLANGAN holati va sababi, token balansi, 3 raqam (**Fokus**, **Yo'l**, **Chalg'ish**), hozirgi bitta vazifa va **Bajarildi** tugmasi, "Qurilmalar holati" (Kompyuter, Telefon, Yo'l kuzatuvi).
+  - **Tahlil** — joriy strek, rekord, qalqon (X/2), 3 shart, 5 maqsad bo'yicha haftalik chiziqlar va oxirgi 7 kunlik grafik.
+- Vazifani tugatgach **"Bajarildi"** ni bosing.
+  - Telemetriya yetarli bo'lsa — darrov tasdiqlanadi (+5 token).
+  - Yetmasa — "Dalil kerak" bloki chiqadi va dalilni Telegram'da botga yuborasiz.
 - Yuqoridagi **⟳** — yangilash. Panel o'zi ham har 60 soniyada yangilanadi.
-- **⚔️ FOKUSGA QAYTISH** — panelni yopadi va ishga qaytaradi. Brauzerda bo'lsangiz, oynani o'zingiz yoping.
-- Tepadagi yozuv sizga hozir nima qilish kerakligini aytadi:
-  - "Qulfni och: avval [!] missiyani yakunla!" — avval ustuvor vazifani tugating.
-  - "Jangovar rejim faol — oltin vaqtni ML kodga yo'naltir!" — qulf ochiq, ML bilan ishlang.
+- Qurilma nuqtasi: yashil — 10 daqiqa ichida ko'rilgan, sariq — 1 soat ichida, kulrang — yo'q.
 
 **22:15 — Kunlik audit (hisob-kitob).**
 1. Bugungi har bir bajarilmagan vazifa uchun **−15 token**.
@@ -351,13 +355,26 @@ Ishlayotganini tekshirish:
 tail -n 30 bot.log
 ```
 
+**Tunnel manzilini avtomatik yangilash (bir martalik o'rnatish):**
+Skript faqat `cloudflared-lifeos` va `life_os_bot` xizmatlariga tegadi (boshqa botning `cloudflared` xizmatiga tegmaydi).
+```bash
+chmod +x scripts/sync_tunnel_url.sh
+```
+```bash
+sudo cp deploy/lifeos_tunnel_sync.service deploy/lifeos_tunnel_sync.timer /etc/systemd/system/
+```
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now lifeos_tunnel_sync.timer
+```
+Tekshirish: `curl -s http://127.0.0.1:8085/healthz` → `{"ok": true}`; jurnal: `journalctl -u lifeos_tunnel_sync -n 30 --no-pager`.
+
 **Bir martalik sozlamalar:**
 - `.env` faylini **o'zingiz** tahrirlang: `nano .env`.
 - Unda quyidagilar bo'lishi kerak:
   - `BOT_TOKEN`, `ADMIN_ID`, `GEMINI_API_KEY`;
   - `NOTION_TOKEN`, `DB_GOALS_ID`, `DB_TASKS_ID`, `DB_LOGS_ID`, `DB_TOKENS_ID`;
   - `WEBHOOK_SECRET`.
-- `PUBLIC_URL=https://...` qo'ysangiz, panel Telegram ichida to'liq ekranda ochiladi.
+- `PUBLIC_URL=https://...` qo'ysangiz, panel Telegram ichida to'liq ekranda ochiladi. Cloudflare tunnel manzili o'zgarsa, quyidagi **tunnel-sync** buni o'zi yangilaydi (`data/webapp_url.txt` birinchi o'rinda o'qiladi).
 - 8085-portni oching:
 ```bash
 sudo firewall-cmd --permanent --add-port=8085/tcp && sudo firewall-cmd --reload

@@ -253,3 +253,252 @@ def test_verifier_requires_a_literal_true(monkeypatch):
     monkeypatch.setattr(ai_service, "generate_ai_response", boom)
     failed = run(strategist.verify_task_proof(ns.GOAL_ML, "Kaggle", text=proof, ai_client=object()))
     assert failed["approved"] is False and failed.get("error") is True
+
+
+# =========================================================================== Stage 5/6: rules, URLs, keyboard, UI
+
+import hashlib  # noqa: E402
+
+import webapp_url  # noqa: E402
+
+
+def test_rules_json_notion_is_neutral_and_uncapped():
+    with open(os.path.join(ROOT, "rules.json"), encoding="utf-8") as fh:
+        raw = fh.read()
+    cfg = json.loads(raw)
+    assert cfg["notion"]["role"] == "neutral" and cfg["notion"]["restricted"] is False
+    assert cfg["notion"]["reward"] == 0 and cfg["notion"]["penalty"] == 0
+    assert "cap" not in raw.lower()
+
+
+def test_notion_has_no_daily_cap(env):
+    for mins_today in (0, 9, 10, 11, 500):
+        assert ns.classify_activity("pc", "chrome.exe", "Notion - plan", "focus", None, None, mins_today) == (
+            "utility", ns.NOTION_UTILITY)
+
+
+@pytest.fixture
+def url_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(webapp_url, "WEBAPP_URL_FILE", str(tmp_path / "webapp_url.txt"))
+    monkeypatch.setattr(webapp_url, "APP_VERSION_FILE", str(tmp_path / "app_version.txt"))
+    html = tmp_path / "index.html"
+    html.write_text("<html></html>")
+    os.utime(str(html), (1700000000, 1700000000))
+    monkeypatch.setattr(webapp_url, "WEBAPP_HTML", str(html))
+    for key in ("WEBAPP_URL", "PUBLIC_URL", "WEBHOOK_SECRET"):
+        monkeypatch.delenv(key, raising=False)
+    return tmp_path
+
+
+def test_active_url_priority_and_dynamic_reads(url_env, monkeypatch):
+    assert webapp_url.get_active_webapp_url() == webapp_url.DEFAULT_PUBLIC_URL
+    monkeypatch.setenv("PUBLIC_URL", "https://public.example.com/")
+    assert webapp_url.get_active_webapp_url() == "https://public.example.com"
+    monkeypatch.setenv("WEBAPP_URL", "https://webapp.example.com/webapp")
+    assert webapp_url.get_active_webapp_url() == "https://webapp.example.com"
+    (url_env / "webapp_url.txt").write_text("https://abc-def.trycloudflare.com\n")
+    assert webapp_url.get_active_webapp_url() == "https://abc-def.trycloudflare.com"
+    # read fresh on every call: the sync script can rewrite the file while the bot is running
+    (url_env / "webapp_url.txt").write_text("https://new-one.trycloudflare.com/\n")
+    assert webapp_url.get_active_webapp_url() == "https://new-one.trycloudflare.com"
+    (url_env / "webapp_url.txt").write_text("not-a-url\n")
+    assert webapp_url.get_active_webapp_url() == "https://webapp.example.com"
+
+
+def test_build_webapp_url_version_and_secret(url_env, monkeypatch):
+    monkeypatch.setenv("WEBHOOK_SECRET", "s3 cret&x")
+    (url_env / "webapp_url.txt").write_text("https://abc.trycloudflare.com")
+    assert webapp_url.build_webapp_url() == "https://abc.trycloudflare.com/webapp?v=1700000000&secret=s3%20cret%26x"
+    (url_env / "app_version.txt").write_text("v42\n")
+    assert webapp_url.build_webapp_url().startswith("https://abc.trycloudflare.com/webapp?v=v42&secret=")
+    monkeypatch.delenv("WEBHOOK_SECRET")
+    assert "secret" not in webapp_url.build_webapp_url()
+
+
+def test_kb_layout_and_signature(url_env):
+    import lifeos_ui as ui
+
+    kb = ui.build_main_reply_keyboard()
+    assert [[b.text for b in row] for row in kb.keyboard] == [
+        ["📋 Bugun", "⚡ Holat", "🎯 Maqsadlar"], ["🧠 Agent", "📊 Dashboard"]]
+    assert kb.is_persistent and kb.resize_keyboard
+    sig = ui.compute_kb_sig()
+    assert len(sig) == 64 and sig == ui.compute_kb_sig()
+    (url_env / "webapp_url.txt").write_text("https://changed.trycloudflare.com")
+    assert ui.compute_kb_sig() != sig
+    # a new secret / cache-busting version must NOT re-send keyboards
+    (url_env / "app_version.txt").write_text("7")
+    assert ui.compute_kb_sig() == hashlib.sha256(json.dumps(
+        {"layout": [list(r) for r in ui.KEYBOARD_LAYOUT], "url": "https://changed.trycloudflare.com"},
+        ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    ui.KEYBOARD_LAYOUT, old = (("a",),), ui.KEYBOARD_LAYOUT
+    try:
+        assert ui.compute_kb_sig() != hashlib.sha256(b"x").hexdigest()
+        assert ui.compute_kb_sig() != sig
+    finally:
+        ui.KEYBOARD_LAYOUT = old
+
+
+class FakeBot:
+    def __init__(self, blocked=()):
+        self.blocked = set(blocked)
+        self.sent = []
+
+    async def send_message(self, chat_id, text, **kwargs):
+        if chat_id in self.blocked:
+            raise RuntimeError("Forbidden: bot was blocked by the user")
+        self.sent.append((chat_id, text, kwargs))
+
+
+def test_sync_keyboards_silent_once_per_signature(env, url_env):
+    import lifeos_ui as ui
+
+    bot = FakeBot()
+    assert run(ui.sync_keyboards(bot, ADMIN, delay=0)) == 1          # empty user_state -> admin still included
+    chat_id, _text, kwargs = bot.sent[0]
+    assert chat_id == ADMIN and kwargs["disable_notification"] is True
+    assert kwargs["reply_markup"].keyboard[0][0].text == ui.BTN_TODAY
+    assert ui.get_last_kb_sig(ADMIN) == ui.compute_kb_sig()
+    assert run(ui.sync_keyboards(bot, ADMIN, delay=0)) == 0          # unchanged -> silence
+    assert len(bot.sent) == 1
+    (url_env / "webapp_url.txt").write_text("https://rotated.trycloudflare.com")
+    assert run(ui.sync_keyboards(bot, ADMIN, delay=0)) == 1          # tunnel URL changed -> one more
+    assert len(bot.sent) == 2
+
+
+def test_sync_keyboards_skips_blocked_users(env, url_env):
+    import lifeos_ui as ui
+
+    ui.set_last_kb_sig(777, "old")
+    ui.set_last_kb_sig(888, "old")
+    bot = FakeBot(blocked={777})
+    assert run(ui.sync_keyboards(bot, ADMIN, delay=0)) == 2          # admin + 888; 777 skipped, no crash
+    assert sorted(c for c, _t, _k in bot.sent) == sorted([ADMIN, 888])
+    assert ui.get_last_kb_sig(777) == "old"                          # retried at the next startup
+
+
+def test_select_focus_task_priority_first_and_hidden_count():
+    import lifeos_ui as ui
+
+    tasks = [
+        {"id": "1", "name": "Quizlet", "status": "To Do", "start": "08:00"},
+        {"id": "2", "name": "[!] Kaggle", "status": "To Do", "start": "15:00"},
+        {"id": "3", "name": "LMS", "status": "Done", "start": "07:00"},
+        {"id": "4", "name": "Reading", "status": "To Do", "start": None},
+    ]
+    top, waiting = ui.select_focus_task(tasks)
+    assert top["id"] == "2" and waiting == 2
+    top, waiting = ui.select_focus_task([t for t in tasks if not t["name"].startswith("[!]")])
+    assert top["id"] == "1" and waiting == 1                      # earliest start wins without [!]
+    assert ui.select_focus_task([dict(t, status="Done") for t in tasks]) == (None, 0)
+    assert ui.select_focus_task([]) == (None, 0)
+
+
+def test_pick_goal_focus_top_goal_and_collapsed_rest():
+    import lifeos_ui as ui
+
+    weekly = [{"goal": g, "actual": 0, "target": 210} for g in ns.GOALS]   # 30 min a day each
+    top, others = ui.pick_goal_focus(weekly, {ns.GOAL_ML: 12})
+    assert top["goal"] == ns.GOALS[0] and top["minutes"] == 18
+    assert [o["goal"] for o in others] == list(ns.GOALS[1:])
+    top, others = ui.pick_goal_focus(weekly, {ns.GOAL_ML: 30})              # ML's share is done today
+    assert top["goal"] == ns.GOALS[1] and len(others) == 3
+    done = [{"goal": g, "actual": 210, "target": 210} for g in ns.GOALS]
+    assert ui.pick_goal_focus(done, {}) == (None, [])
+
+
+def test_device_health_and_pings(env):
+    from datetime import timedelta, timezone
+
+    assert ns.get_device_health() == {
+        "pc_last_seen": None, "pc_mins_ago": None, "phone_last_seen": None, "phone_mins_ago": None,
+        "commute_last_seen": None, "commute_mins_ago": None}
+    ns.record_device_ping("phone")
+    ns.record_device_ping("toaster")                                        # unknown devices are ignored
+    add_focus(ns.GOAL_ML, 5)
+    health = ns.get_device_health()
+    assert health["phone_mins_ago"] == 0 and health["pc_mins_ago"] == 0 and health["commute_mins_ago"] is None
+    later = datetime.now(timezone.utc) + timedelta(minutes=12)
+    assert ns.get_device_health(later)["phone_mins_ago"] == 12
+
+
+def _http(coro_fn):
+    from aiohttp.test_utils import TestClient, TestServer
+    import webhook_server as ws
+
+    async def go():
+        client = TestClient(TestServer(ws.create_webhook_app(object())))
+        await client.start_server()
+        try:
+            return await coro_fn(client, ws)
+        finally:
+            await client.close()
+    return run(go())
+
+
+def test_http_healthz_rules_and_webapp_headers(env, monkeypatch):
+    monkeypatch.setenv("WEBHOOK_SECRET", "unit-secret")
+    monkeypatch.setenv("ADMIN_ID", str(ADMIN))
+
+    async def check(client, ws):
+        r = await client.get("/healthz")                                   # no secret needed
+        assert r.status == 200 and await r.json() == {"ok": True}
+        assert (await client.get("/api/rules")).status == 401
+        r = await client.get("/api/rules", headers={"X-Webhook-Secret": "unit-secret"})
+        body = await r.json()
+        assert r.status == 200 and body["notion"]["role"] == "neutral" and body["goals"] == list(ns.GOALS)
+        r = await client.get("/webapp?secret=unit-secret")
+        assert r.status == 200
+        assert r.headers["Cache-Control"] == "no-store, no-cache, must-revalidate, max-age=0"
+        assert r.headers["Pragma"] == "no-cache" and r.headers["Expires"] == "0"
+    _http(check)
+
+
+def test_http_macrodroid_backward_compat_and_ping(env, monkeypatch):
+    monkeypatch.setenv("WEBHOOK_SECRET", "unit-secret")
+    monkeypatch.setenv("ADMIN_ID", str(ADMIN))
+
+    async def check(client, ws):
+        async def fake_lock():
+            return {"balance": 12, "locked": False, "lock_reason": "unlocked", "pending_task": None}
+        ws.get_lock_state = fake_lock
+        headers = {"X-Webhook-Secret": "unit-secret", "User-Agent": "macrodroid/6.2.9"}
+        r = await client.get("/api/token-balance", headers=headers)
+        assert r.status == 200 and (await r.json())["balance"] == 12
+        r = await client.post("/api/activity", json={"device": "phone", "app": "com.google.android.youtube",
+                                                      "window_title": "", "mode": "bus"}, headers=headers)
+        assert r.status in (200, 400)                                      # validation unchanged; never a 5xx
+        assert (await client.get("/api/token-balance")).status == 401
+    _http(check)
+    assert ns.get_device_health()["phone_mins_ago"] == 0                    # the per-minute poll marks the phone online
+
+
+def test_run_agent_roles(monkeypatch):
+    import ai_service
+
+    calls = []
+
+    async def fake_ai(client, contents, system=None, deep_strategy=False, json_mode=False, temperature=None):
+        calls.append((deep_strategy, json_mode, contents[0]))
+        if json_mode:
+            return '```json\n{"actions": [{"type": "add_task", "name": "X"}], "coach_reply": "ok"}\n```'
+        return " reply "
+
+    monkeypatch.setattr(ai_service, "generate_ai_response", fake_ai)
+    ctx = {"rejected_proofs": 3}
+    assert strategist.AGENT_ROLES == ("strateg", "nazoratchi", "xulosa", "kotib")
+    out = run(strategist.run_agent("xulosa", ai_client=object(), context=ctx))
+    assert out["reply"] == "reply" and out["actions"] == [] and "error" not in out
+    assert calls[-1][0] is True and "rejected_proofs" in calls[-1][2]
+    out = run(strategist.run_agent("nazoratchi", "Bugun nima qildim?", ai_client=object(), context=ctx))
+    assert calls[-1][0] is False                                           # fast model for the watchdog
+    out = run(strategist.run_agent("kotib", "vazifa qo'sh", ai_client=object(), context=ctx))
+    assert out["reply"] == "ok" and out["actions"][0]["type"] == "add_task" and calls[-1][1] is True
+    with pytest.raises(ValueError):
+        run(strategist.run_agent("hacker", ai_client=object(), context=ctx))
+
+    async def boom(*a, **k):
+        raise RuntimeError("quota")
+    monkeypatch.setattr(ai_service, "generate_ai_response", boom)
+    out = run(strategist.run_agent("strateg", ai_client=object(), context=ctx))
+    assert out["reply"] == "" and "quota" in out["error"]
