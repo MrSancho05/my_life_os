@@ -968,7 +968,10 @@ Vaqtni o'zing hisoblama: faqat berilgan `free_slots`, `bus_slots`, `protected_pr
 AGENT_PROMPTS = {
     "strateg": AGENT_COMMON + """
 ROLING: Strateg. Namoz (tahorat bilan), ish, universitet va yo'l (avtobus/piyoda) vaqtlarini hisobga olib,
-bugunning qolgan qismi uchun real reja ber. Namoz bloklariga vazifa qo'yma. Avtobus oynasi — arab tili
+bugunning qolgan qismi uchun real reja ber. O'qish vazifasi faqat `curriculum_next` (curriculum.json dagi
+navbatdagi BITTA "pending" mavzu) dan olinadi — tasodifiy mavzu o'ylab topma. `gear` 2 bo'lsa faqat 1 ta asosiy
+vazifa + 10 daq yo'l quiz + 5 vaqt namoz; `gear` 1 bo'lsa faqat 5 daqiqalik minimal ro'yxat. Eng yaqin
+`deadlines` dan birini bir qatorda eslat. Namoz bloklariga vazifa qo'yma. Avtobus oynasi — arab tili
 lug'ati yoki universitet nazariyasi (telefon), hech qachon kompyuter vazifasi emas. Oltin fokus oynasi — ML.
 Format: 2-4 ta qisqa band (vaqt oralig'i — maqsad — nima qilish), oxirida bitta "Hozir boshla: ..." qatori.
 """,
@@ -996,11 +999,19 @@ Faqat shu JSON formatda javob ber:
     {"type": "update_schedule", "op": "cancel | add | set_time | set_transit", "scope": "today | permanent",
      "day": "mon|tue|wed|thu|fri|sat|sun yoki null",
      "block_type": "work | university | arabic | commute_bus | walking | golden_focus | light_study | social_rest",
-     "start": "HH:MM", "end": "HH:MM", "label": "", "minutes": 50}
+     "start": "HH:MM", "end": "HH:MM", "label": "", "minutes": 50},
+    {"type": "add_reward", "title": "real hayotdagi mukofot", "xp_cost": 500},
+    {"type": "edit_reward", "reward_id": 3, "title": "yangi nom yoki null", "xp_cost": 900, "active": true},
+    {"type": "add_curriculum_item", "goal": "ML & Career | Arab Tili | Universitet (80/20) | Texnik Ingliz tili | Ibodat va Intizom",
+     "title": "aniq kichik mavzu", "week": "keyingi hafta yoki null", "source": "masalan scikit-learn docs yoki null"},
+    {"type": "mark_curriculum_done", "item_id": "ml-002 yoki null", "title": "mavzu nomining qismi yoki null", "goal": "maqsad yoki null"}
   ],
   "coach_reply": "1 qisqa gap: nima yozildi"
 }
-page_id faqat berilgan `today_tasks` ro'yxatidan olinadi. Amal kerak bo'lmasa "actions" bo'sh bo'lsin.
+page_id faqat berilgan `today_tasks` ro'yxatidan olinadi. reward_id faqat `rewards` ro'yxatidan.
+Mukofotlar — real hayotdagi narsalar (kofe, kino, kitob); XP narxini foydalanuvchi aytganidek yoz.
+O'quv mavzusi qo'shishda bir nechta mavzu aytilsa, har biri alohida add_curriculum_item bo'lsin; havola (URL) o'ylab topma.
+Amal kerak bo'lmasa "actions" bo'sh bo'lsin.
 """,
 }
 
@@ -1028,10 +1039,22 @@ async def build_agent_context(role: str) -> dict[str, Any]:
     if role == "strateg":
         ctx = await ns.get_strategist_context()
         time_ctx, _ = await get_time_context_and_slots(ctx.get("today_tasks"))
-        return {"now": time_ctx["now"], "time": time_ctx, "strategist": ctx}
+        import curriculum
+        import growth
+
+        admin = int(os.getenv("ADMIN_ID", "0") or 0)
+        return {"now": time_ctx["now"], "time": time_ctx, "strategist": ctx,
+                "curriculum_next": await asyncio.to_thread(curriculum.next_item),
+                "deadlines": await asyncio.to_thread(growth.nearest_deadlines, 2),
+                "gear": await asyncio.to_thread(growth.get_gear, admin)}
+    import curriculum
+    import growth
+
     if role == "kotib":
         tasks = await ns.get_today_tasks(include_future=False)
-        return {"today_tasks": [{k: t.get(k) for k in ("id", "name", "status", "mins", "context")} for t in tasks]}
+        return {"today_tasks": [{k: t.get(k) for k in ("id", "name", "status", "mins", "context")} for t in tasks],
+                "rewards": await asyncio.to_thread(growth.list_rewards, False),
+                "curriculum_next": await asyncio.to_thread(curriculum.next_per_goal)}
     import anti_cheat
 
     data = _compact_dashboard(await ns.get_dashboard_data())
@@ -1076,3 +1099,147 @@ async def run_agent(
     except Exception as exc:
         log.exception("agent %s failed", role)
         return {"role": role, "reply": "", "actions": [], "error": "%s: %s" % (type(exc).__name__, exc)}
+
+
+# --------------------------------------------------------------------------- 🔪 task slicer
+
+SLICE_PROMPT = """Sen vazifani mayda, ishqalanishsiz qadamlarga bo'luvchi yordamchisan (prokrastinatsiyaga qarshi).
+Vazifa: {title}
+Maqsad: {goal}
+Rejalangan vaqt: {mins} daqiqa
+3-5 ta juda aniq, jismoniy harakat bilan boshlanadigan qadam yoz (o'zbek tilida, har biri 1 qisqa gap).
+Har qadam 5-15 daqiqa. 1-qadam 5 daqiqadan oshmasin va eng oson bo'lsin (masalan aniq faylni yoki sahifani ochish).
+Havola (URL) o'ylab topma. Faqat JSON:
+{{"steps": [{{"text": "...", "est_mins": 5}}]}}"""
+
+_FALLBACK_STEPS = {
+    "ML & Career": (
+        ("Loyiha papkasi va kerakli notebook/faylni och", 5),
+        ("Bugungi kichik maqsadni 1 qatorda fayl boshiga yoz", 5),
+        ("Eng birinchi kod blokini yoz va ishga tushir", 10),
+        ("Natijani tekshir va qisqa izoh qoldir", 10),
+        ("O'zgarishlarni saqla va commit qil", 5),
+    ),
+    "Arab Tili": (
+        ("Daftar yoki Quizlet to'plamini och", 5),
+        ("5 ta so'zni ovoz chiqarib o'qi", 5),
+        ("5 ta so'zni yopib, yoddan yoz", 10),
+        ("Xato qilinganlarni yana 2 marta takrorla", 5),
+    ),
+    "Universitet (80/20)": (
+        ("LMS/HEMIS'dagi kerakli mavzu yoki topshiriqni och", 5),
+        ("Mavzuning sarlavhalarini ko'zdan kechir", 5),
+        ("Eng muhim 20% qismni konspekt qil", 15),
+        ("3 ta asosiy fikrni o'z so'zlaring bilan yoz", 10),
+    ),
+    "Texnik Ingliz tili": (
+        ("Inglizcha hujjat yoki savol sahifasini och", 5),
+        ("Birinchi bo'limni o'qi va 3 ta yangi atamani yoz", 10),
+        ("1 daqiqa inglizcha qisqa xulosa ayt", 5),
+    ),
+    "Ibodat va Intizom": (
+        ("Tahorat ol va joyni tayyorla", 5),
+        ("Ibodat yoki rutinaning birinchi qismini bajar", 10),
+        ("Qolgan qismini yakunla va belgilab qo'y", 5),
+    ),
+}
+_GENERIC_STEPS = (
+    ("Vazifa uchun kerakli fayl, sahifa yoki daftarni och", 5),
+    ("Eng birinchi kichik qismni bajar", 10),
+    ("Keyingi qismni davom ettir", 10),
+    ("Natijani tekshir va yakunla", 5),
+)
+
+
+def fallback_micro_steps(task_title: str, goal: str, planned_mins: int) -> list[dict[str, Any]]:
+    """Deterministic 3-5 steps when the AI is unavailable (step 1 always <= 5 min)."""
+    template = _FALLBACK_STEPS.get(goal) or _GENERIC_STEPS
+    steps = [{"text": text, "est_mins": mins} for text, mins in template]
+    if int(planned_mins or 0) <= 15:
+        steps = steps[:3]
+    return _validate_steps(steps) or [{"text": t, "est_mins": m} for t, m in _GENERIC_STEPS]
+
+
+def _validate_steps(raw: Any) -> list[dict[str, Any]]:
+    """3-5 non-empty steps; est_mins clamped to 5-15; the first step at most 5 minutes."""
+    if not isinstance(raw, list):
+        return []
+    steps = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        text = re.sub(r"\s+", " ", str(item.get("text") or "")).strip()[:200]
+        if not text:
+            continue
+        try:
+            mins = int(item.get("est_mins") or 5)
+        except (TypeError, ValueError):
+            mins = 5
+        steps.append({"text": text, "est_mins": max(5, min(15, mins))})
+    steps = steps[:5]
+    if len(steps) < 3:
+        return []
+    steps[0]["est_mins"] = 5
+    return steps
+
+
+async def slice_task_into_steps(
+    task_title: str, goal: str, planned_mins: int, ai_client: Any = None,
+) -> list[dict[str, Any]]:
+    """3-5 tiny, frictionless steps for a task (fast model, JSON); deterministic fallback on any failure."""
+    from ai_service import generate_ai_response, parse_json
+
+    try:
+        text = await generate_ai_response(
+            ai_client or _get_ai_client(),
+            [SLICE_PROMPT.format(title=task_title, goal=goal or "-", mins=int(planned_mins or 30))],
+            deep_strategy=False, json_mode=True,
+        )
+        steps = _validate_steps(parse_json(text).get("steps"))
+        if steps:
+            return steps
+        log.warning("slicer returned unusable steps for %r; using fallback", task_title)
+    except Exception:
+        log.exception("task slicing failed for %r; using fallback", task_title)
+    return fallback_micro_steps(task_title, goal, planned_mins)
+
+
+# --------------------------------------------------------------------------- vocabulary extraction
+
+VOCAB_PROMPT = """Foydalanuvchi yangi so'zlarni yubordi (matn, ovoz yoki daftar rasmi).
+Har bir so'z juftini chiqar: front — o'rganilayotgan til (arabcha yoki inglizcha) so'z, back — o'zbekcha ma'nosi,
+example — bo'lsa qisqa misol, aks holda "". lang: "ar" (arabcha) yoki "en" (inglizcha).
+Faqat aniq ko'rinayotgan/aytilgan juftlarni yoz, o'ylab topma. Faqat JSON:
+{"pairs": [{"front": "...", "back": "...", "example": "", "lang": "ar"}]}"""
+
+
+async def extract_vocab_pairs(
+    text: str | None = None, image_bytes: bytes | None = None, audio_bytes: bytes | None = None,
+    mime_type: str | None = None, ai_client: Any = None,
+) -> list[dict[str, str]]:
+    """Word pairs from text / a photo of notes / a voice note (fast model). Text falls back to a line parser."""
+    from ai_service import generate_ai_response, parse_json
+
+    contents: list[Any] = []
+    if image_bytes is not None or audio_bytes is not None:
+        from google.genai import types
+
+        if image_bytes is not None:
+            contents.append(types.Part.from_bytes(data=image_bytes, mime_type=mime_type or "image/jpeg"))
+        if audio_bytes is not None:
+            contents.append(types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/ogg"))
+    contents.append(VOCAB_PROMPT + ("\n\nMATN: %s" % text if text else ""))
+    try:
+        data = parse_json(await generate_ai_response(
+            ai_client or _get_ai_client(), contents, deep_strategy=False, json_mode=True))
+        pairs = [p for p in (data.get("pairs") or []) if isinstance(p, dict) and p.get("front") and p.get("back")]
+        if pairs:
+            return pairs
+    except Exception:
+        log.exception("vocab extraction failed")
+    if text:
+        import vocab
+
+        return vocab.parse_pairs_text(text)
+    return []
+

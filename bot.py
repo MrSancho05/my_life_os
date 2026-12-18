@@ -10,11 +10,13 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (
+    BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     MenuButtonWebApp,
     Message,
+    PollAnswer,
     WebAppInfo,
 )
 from dotenv import load_dotenv
@@ -22,19 +24,30 @@ from google import genai
 from google.genai import types
 
 import anti_cheat
+import curriculum
+import growth
 import lifeos_ui
+import resets
 import routines
+import vocab
 from ai_service import generate_ai_response, parse_json
 from lifeos_ui import (
     BTN_AGENT,
     BTN_DASH,
     BTN_GOALS,
+    BTN_RESET,
     BTN_STATUS,
     BTN_TODAY,
     build_agent_keyboard,
     build_done_keyboard,
+    build_goals_keyboard,
     build_main_reply_keyboard,
+    build_micro_keyboard,
+    build_shop_keyboard,
+    build_status_keyboard,
     compute_kb_sig,
+    format_micro_step,
+    format_shop,
     format_goal_view,
     format_status,
     format_today_view,
@@ -54,8 +67,10 @@ from planner import propose_plan, render_plan, save_placed_tasks
 from scheduler import create_scheduler
 from strategist import (
     AGENT_ROLES,
+    extract_vocab_pairs,
     format_prayers,
     format_slots,
+    get_current_time_context,
     get_time_context_and_slots,
     run_agent,
     update_schedule_from_user,
@@ -103,6 +118,8 @@ Namoz+tahorat bloklari (`protected_prayer_blocks`) himoyalangan — hech qachon 
    - add_task: yangi vazifa; qilib bo'lgan ishni aytsa status="Done"; har 60 daqiqa fokus uchun +20 daqiqa "Mukofot Tokeni" (log_token).
    - complete_task: ro'yxatdagi vazifani yakunlash (page_id ro'yxatdan).
    - log_token: token / jazo yozuvi.
+   - add_vocab: foydalanuvchi yangi arabcha/inglizcha so'zlarni yuborsa (matn, ovoz yoki daftar rasmi) — har bir \
+so'z jufti (front = o'rganilayotgan so'z, back = o'zbekcha ma'nosi). Faqat aniq ko'ringan juftlar, o'ylab topma.
    - update_schedule: foydalanuvchi jadval yoki yo'l vaqtini o'zgartirsa. Masalan "Bugun dars bekor bo'ldi" -> \
 op="cancel", block_type="university", scope="today"; "Do'stimnikiga 50 daqiqada yetib keldim" -> op="set_transit", \
 minutes=50, day=bugungi kun (fri/sat), scope="permanent"; "Payshanba dars 17:00 da boshlanadi" -> op="set_time", \
@@ -122,6 +139,7 @@ block_type="university", day="thu", start="17:00", scope="permanent".
      "context": "Kompyuter-Fokus | Yo'lda-Avtobus | Telefon-Yengil", "status": "To Do | Done", "proof_note": ""},
     {"type": "complete_task", "page_id": "...", "task_name": "...", "actual_mins": 60, "proof_note": "qisqa dalil"},
     {"type": "log_token", "entry_type": "Mukofot Tokeni | Jazo-Cheklov", "reason": "sababi", "minutes": 20},
+    {"type": "add_vocab", "lang": "ar | en", "pairs": [{"front": "كتاب", "back": "kitob", "example": ""}]},
     {"type": "update_schedule", "op": "cancel | add | set_time | set_transit", "scope": "today | permanent",
      "day": "mon|tue|wed|thu|fri|sat|sun yoki null",
      "block_type": "work | university | arabic | commute_bus | walking | golden_focus | light_study | social_rest",
@@ -216,6 +234,8 @@ async def execute_actions(data: dict, tasks: list | None = None) -> list[str]:
                 notes.append(outcome["message"])
         elif atype in ("log_token", "token_penalty"):
             token_actions.append(act)  # applied last, once every claim in this message has been verified
+        elif atype in GROWTH_ACTIONS:
+            notes.append(await asyncio.to_thread(apply_growth_action, act))
         elif atype == "update_schedule":
             try:
                 summary = await asyncio.to_thread(
@@ -244,6 +264,50 @@ async def execute_actions(data: dict, tasks: list | None = None) -> list[str]:
             minutes=minutes,
         )
     return notes
+
+
+GROWTH_ACTIONS = ("add_reward", "edit_reward", "add_curriculum_item", "mark_curriculum_done", "add_vocab")
+
+
+def apply_growth_action(act: dict) -> str:
+    """Rewards, curriculum and vocabulary actions from the Kotib / chat model. Returns a user-facing note."""
+    atype = act.get("type")
+    try:
+        if atype == "add_reward":
+            reward = growth.add_reward(act.get("title"), act.get("xp_cost"))
+            return "🏆 Yangi mukofot: %s — %d XP" % (reward["title"], reward["xp_cost"])
+        if atype == "edit_reward":
+            reward = growth.get_reward(act["reward_id"]) if act.get("reward_id") else growth.find_reward(act.get("match") or act.get("title"))
+            if reward is None:
+                return "⚠️ Mukofot topilmadi."
+            new_title = act.get("title") if act.get("reward_id") else act.get("new_title")
+            updated = growth.update_reward(reward["id"], new_title, act.get("xp_cost"), act.get("active"))
+            return "🏆 Mukofot yangilandi: %s — %d XP%s" % (
+                updated["title"], updated["xp_cost"], "" if updated["active"] else " (o'chirilgan)")
+        if atype == "add_curriculum_item":
+            item = curriculum.add_item(act.get("goal"), act.get("title"), act.get("source") or "",
+                                       act.get("note") or "", act.get("week"), act.get("exam_date"))
+            if item.get("duplicate"):
+                return "📚 Bu mavzu navbatda bor: %s" % item["title"]
+            return "📚 Navbatga qo'shildi (%s): %s" % (item["goal"], item["title"])
+        if atype == "mark_curriculum_done":
+            item = curriculum.mark_done(act.get("item_id"), act.get("title"), act.get("goal"))
+            return "✅ Mavzu yakunlandi: %s" % item["title"] if item else "⚠️ Bunday mavzu navbatda topilmadi."
+        if atype == "add_vocab":
+            result = vocab.add_cards(act.get("pairs") or [], act.get("lang") or "ar")
+            return vocab_note(result)
+    except (ValueError, KeyError, TypeError) as exc:
+        return "⚠️ Bajarilmadi: %s" % exc
+    return ""
+
+
+def vocab_note(result: dict) -> str:
+    if not result["added"] and not result["skipped"]:
+        return "📚 So'z juftlari topilmadi. Har qatorda «so'z - ma'nosi» ko'rinishida yuboring."
+    note = "📚 %d ta yangi so'z SRS'ga qo'shildi." % result["added"]
+    if result["skipped"]:
+        note += " (%d ta takroriy/bo'sh o'tkazildi)" % result["skipped"]
+    return note + " Takrorlash: /quiz"
 
 
 def _with_warnings(reply: str, warnings: list[str]) -> str:
@@ -293,7 +357,7 @@ async def setup_menu_button() -> None:
 
 
 async def send_main_keyboard(chat_id: int) -> None:
-    """Send the persistent 5-button keyboard (silently) and remember which layout this user now has."""
+    """Send the persistent 2x3 keyboard (silently) and remember which layout this user now has."""
     await bot.send_message(
         chat_id, lifeos_ui.KB_REFRESH_TEXT, reply_markup=build_main_reply_keyboard(), disable_notification=True
     )
@@ -364,14 +428,36 @@ async def on_btn_today(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
     _end_kotib_mode()
+    day = token_day()
+    gear = await asyncio.to_thread(growth.get_gear, ADMIN_ID, day)
+    deadlines = await asyncio.to_thread(growth.nearest_deadlines, 2)
+    if gear == 1:
+        text, _ = format_today_view([], gear=1, deadlines=deadlines)
+        await message.answer(text)
+        await send_survival_checklist(message.chat.id)
+        return
     try:
         tasks = await get_today_tasks(include_future=False)
         pending = await asyncio.to_thread(anti_cheat.get_pending_proof, ADMIN_ID)
     except Exception:
         await _menu_failed(message, "today view")
         return
-    text, task = format_today_view(tasks, pending)
-    await message.answer(text, reply_markup=build_done_keyboard(task))
+    task, _waiting = lifeos_ui.select_focus_task(tasks)
+    micro = await asyncio.to_thread(growth.step_state, task["id"]) if task else None
+    next_topic = await asyncio.to_thread(curriculum.next_item)
+    text, task = format_today_view(tasks, pending, gear, deadlines, next_topic, micro)
+    honor_left = await asyncio.to_thread(growth.honor_passes_left)
+    await message.answer(text, reply_markup=build_done_keyboard(task, honor_left))
+
+
+async def send_survival_checklist(chat_id: int) -> None:
+    await routines.send_routine(bot, chat_id, "g", "🪫 1-vites — minimal ro'yxat", list(growth.SURVIVAL_CHECKLIST),
+                                intro="5–10 daqiqa. Hammasi belgilansa: +%d XP va strek himoyasi."
+                                % int(growth.xp_rules()["gear1_survival_xp"]))
+
+
+async def growth_block(tasks: list | None = None) -> dict:
+    return await asyncio.to_thread(growth.dashboard_block, ADMIN_ID, tasks or [])
 
 
 @dp.message(F.text == BTN_STATUS)
@@ -385,7 +471,12 @@ async def on_btn_status(message: Message):
     except Exception:
         await _menu_failed(message, "status view")
         return
-    await message.answer(format_status(data, pending))
+    try:
+        data["growth"] = await growth_block()
+    except Exception:
+        logging.getLogger(__name__).exception("growth block failed")
+    gear = (data.get("growth") or {}).get("gear", {}).get("gear", 3)
+    await message.answer(format_status(data, pending), reply_markup=build_status_keyboard(gear))
 
 
 @dp.message(F.text == BTN_GOALS)
@@ -396,10 +487,21 @@ async def on_btn_goals(message: Message):
     _end_kotib_mode()
     try:
         stats = await asyncio.to_thread(_dashboard_stats, token_day())
+        stats["curriculum_next"] = await asyncio.to_thread(curriculum.next_per_goal)
+        deck = await asyncio.to_thread(vocab.deck_stats)
     except Exception:
         await _menu_failed(message, "goals view")
         return
-    await message.answer(format_goal_view(stats))
+    text = format_goal_view(stats) + "\n\n📚 Lug'at: %d ta so'z · bugun takrorlash: %d" % (deck["total"], deck["due"])
+    await message.answer(text, reply_markup=build_goals_keyboard())
+
+
+@dp.message(F.text == BTN_RESET)
+async def on_btn_reset(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    _end_kotib_mode()
+    await message.answer(resets.reset_menu_text(), reply_markup=resets.build_reset_keyboard())
 
 
 @dp.message(F.text == BTN_AGENT)
@@ -479,6 +581,248 @@ async def on_done_button(cb: CallbackQuery):
         outcome = {"message": "⚠️ Tekshirib bo'lmadi (Notion). Birozdan keyin qayta bosing."}
     if cb.message is not None:
         await cb.message.answer(outcome["message"])
+
+
+# --------------------------------------------------------------------------- slicer, Honor Pass, gears, XP shop
+
+async def _today_task(task_id: str) -> dict | None:
+    tasks = await get_today_tasks()
+    return next((t for t in tasks if lifeos_ui.ns_same(t.get("id"), task_id)), None)
+
+
+@dp.callback_query(F.data.startswith("slice:"))
+async def on_slice_button(cb: CallbackQuery):
+    """🔪 Bo'lakla — 3-5 tiny steps, shown strictly one at a time."""
+    if cb.from_user.id != ADMIN_ID or cb.message is None:
+        await cb.answer()
+        return
+    await cb.answer("🔪")
+    try:
+        task = await _today_task(cb.data.split(":", 1)[1])
+        if task is None:
+            await cb.message.answer("Vazifa bugungi ro'yxatda topilmadi.")
+            return
+        state = await growth.ensure_steps(task, anti_cheat.infer_task_goal(task), ai_client=ai_client)
+    except Exception:
+        logging.getLogger(__name__).exception("slicing failed")
+        await cb.message.answer("⚠️ Bo'laklab bo'lmadi. Birozdan keyin qayta bosing.")
+        return
+    await cb.message.answer(format_micro_step(state, task.get("name") or ""), reply_markup=build_micro_keyboard(state))
+
+
+@dp.callback_query(F.data.startswith("ms:"))
+async def on_micro_step_done(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID or cb.message is None:
+        await cb.answer()
+        return
+    try:
+        state = await asyncio.to_thread(growth.complete_step, int(cb.data.split(":", 1)[1]))
+    except ValueError:
+        state = None
+    if state is None:
+        await cb.answer("Bo'lak topilmadi")
+        return
+    await cb.answer("+%d XP" % state["xp"] if state["xp"] else "✓")
+    await cb.message.edit_text(format_micro_step(state, state.get("task_title") or ""),
+                               reply_markup=build_micro_keyboard(state))
+
+
+_timers: set = set()
+
+
+async def _five_minute_ping(chat_id: int) -> None:
+    await asyncio.sleep(300)
+    await bot.send_message(chat_id, "⏰ 5 daqiqa tugadi! Davom etasizmi? Keyingi bo'lak — bir qadam.")
+
+
+@dp.callback_query(F.data == "timer5")
+async def on_timer5(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer()
+        return
+    task = asyncio.create_task(_five_minute_ping(cb.from_user.id))
+    _timers.add(task)
+    task.add_done_callback(_timers.discard)
+    await cb.answer("▶ 5:00 boshlandi — 5 daqiqadan keyin eslataman.", show_alert=False)
+
+
+@dp.callback_query(F.data.startswith("honor:"))
+async def on_honor_button(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer()
+        return
+    await cb.answer("🛡")
+    try:
+        outcome = await anti_cheat.use_honor_pass(cb.data.split(":", 1)[1], ADMIN_ID)
+    except Exception:
+        logging.getLogger(__name__).exception("honor pass failed")
+        outcome = {"message": "⚠️ Honor Pass ishlamadi (Notion). Pass sarflanmadi, birozdan keyin qayta bosing."}
+    if cb.message is not None:
+        await cb.message.answer(outcome["message"])
+
+
+@dp.callback_query(F.data.startswith("gear:"))
+async def on_gear_button(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID:
+        await cb.answer()
+        return
+    try:
+        gear = await asyncio.to_thread(growth.set_gear, ADMIN_ID, cb.data.split(":", 1)[1])
+    except ValueError:
+        await cb.answer()
+        return
+    await cb.answer(growth.GEAR_LABELS[gear])
+    if cb.message is None:
+        return
+    await cb.message.answer(gear_switch_text(gear))
+    if gear == 1:
+        await send_survival_checklist(cb.message.chat.id)
+
+
+def gear_switch_text(gear: int) -> str:
+    if gear == 1:
+        return "🪫 1-vites yoqildi: bugun faqat 5–10 daqiqalik minimal ro'yxat. Jarima yo'q. " + growth.ZERO_DAYS_REMINDER
+    if gear == 2:
+        return ("⚙️ 2-vites (40%): faqat 1 ta asosiy vazifa + 10 daq yo'l quiz + 5 vaqt namoz. "
+                "Qolgan vazifalar jarimasiz ertaga qoladi.")
+    return "🚀 3-vites (100%): odatiy kun — bitta fokus, keyin keyingisi."
+
+
+async def send_shop(chat_id: int) -> None:
+    summary = await asyncio.to_thread(growth.xp_summary)
+    rewards = await asyncio.to_thread(growth.list_rewards)
+    await bot.send_message(chat_id, format_shop(summary, rewards), reply_markup=build_shop_keyboard(summary, rewards))
+
+
+@dp.callback_query(F.data.startswith("xp:"))
+async def on_xp_button(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID or cb.message is None:
+        await cb.answer()
+        return
+    parts = cb.data.split(":")
+    if parts[1] == "shop":
+        await cb.answer("🏆")
+        await send_shop(cb.message.chat.id)
+        return
+    if parts[1] == "redeem" and len(parts) == 3 and parts[2].isdigit():
+        result = await asyncio.to_thread(growth.redeem_reward, int(parts[2]))
+        await cb.answer("🎁" if result["ok"] else "🔒")
+        await cb.message.answer(result["message"])
+        return
+    await cb.answer()
+
+
+# --------------------------------------------------------------------------- 😮‍💨 Reset
+
+@dp.callback_query(F.data.startswith("reset:"))
+async def on_reset_button(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID or cb.message is None:
+        await cb.answer()
+        return
+    key = cb.data.split(":", 1)[1]
+    await cb.answer()
+    if key == "tip":
+        await cb.message.answer(resets.random_tip(), reply_markup=resets.build_reset_keyboard())
+        return
+    if key == "five":
+        task_id = None
+        try:
+            task, _ = lifeos_ui.select_focus_task(await get_today_tasks(include_future=False))
+            task_id = task["id"] if task else None
+        except Exception:
+            logging.getLogger(__name__).exception("focus task lookup failed")
+        await cb.message.answer(resets.card_text("five"), reply_markup=resets.five_minute_keyboard(task_id))
+    elif key in ("breath", "surf"):
+        await cb.message.answer(resets.card_text(key))
+    elif key == "ifthen":
+        try:
+            ctx = await get_current_time_context()
+            text = resets.if_then_card(ctx.get("window_type"), ctx.get("window_label") or "",
+                                       (ctx.get("next_events") or [None])[0])
+        except Exception:
+            logging.getLogger(__name__).exception("time context failed")
+            text = resets.if_then_card("free")
+        await cb.message.answer(text)
+    elif key == "gear1":
+        await asyncio.to_thread(growth.set_gear, ADMIN_ID, 1)
+        await cb.message.answer(gear_switch_text(1))
+        await send_survival_checklist(cb.message.chat.id)
+
+
+# --------------------------------------------------------------------------- 📚 vocabulary SRS
+
+async def send_quiz(chat_id: int) -> int:
+    """Up to 5 due cards as native quiz polls. Returns how many were sent."""
+    cards = await asyncio.to_thread(vocab.due_cards)
+    if not cards:
+        deck = await asyncio.to_thread(vocab.deck_stats)
+        await bot.send_message(chat_id, "📚 Bugun takrorlanadigan so'z yo'q (jami %d ta). Yangi so'z: «yangi so'zlar: ...»"
+                               % deck["total"])
+        return 0
+    sent = 0
+    for card in cards:
+        quiz = vocab.build_quiz(card, await asyncio.to_thread(vocab.distractor_pool, card["id"]))
+        msg = await bot.send_poll(chat_id, question=quiz["question"], options=quiz["options"], type="quiz",
+                                  correct_option_id=quiz["correct_option_id"], is_anonymous=False)
+        await asyncio.to_thread(vocab.register_poll, msg.poll.id, card["id"], quiz["correct_option_id"])
+        sent += 1
+        await asyncio.sleep(0.05)
+    return sent
+
+
+@dp.message(Command("quiz"))
+async def cmd_quiz(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    await send_quiz(message.chat.id)
+
+
+async def send_quizlet_export(chat_id: int) -> None:
+    text = await asyncio.to_thread(vocab.export_tsv)
+    if not text:
+        await bot.send_message(chat_id, "📚 Lug'at hali bo'sh.")
+        return
+    name = "quizlet_%s.txt" % datetime.now(TZ).strftime("%Y%m%d")
+    await bot.send_document(chat_id, BufferedInputFile(text.encode("utf-8"), filename=name),
+                            caption="Quizlet → Create → Import: matnni joylang (so'z va ma'no orasida TAB).")
+
+
+@dp.message(Command("export_quizlet"))
+async def cmd_export_quizlet(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    await send_quizlet_export(message.chat.id)
+
+
+@dp.callback_query(F.data.startswith("vocab:"))
+async def on_vocab_button(cb: CallbackQuery):
+    if cb.from_user.id != ADMIN_ID or cb.message is None:
+        await cb.answer()
+        return
+    await cb.answer()
+    if cb.data == "vocab:quiz":
+        await send_quiz(cb.message.chat.id)
+    elif cb.data == "vocab:export":
+        await send_quizlet_export(cb.message.chat.id)
+
+
+@dp.poll_answer()
+async def on_poll_answer(answer: PollAnswer):
+    if answer.user is None or answer.user.id != ADMIN_ID:
+        return
+    graded = await asyncio.to_thread(vocab.answer_poll, answer.poll_id, list(answer.option_ids or []))
+    if graded is None or not graded["correct"]:
+        return
+    await asyncio.to_thread(growth.add_xp, int(growth.xp_rules()["quiz_correct_xp"]), "quiz", None, None,
+                            "quiz:%s" % answer.poll_id)
+
+
+async def add_vocab_from(message: Message, wait_msg: Message, text: str | None = None, image: bytes | None = None,
+                         audio: bytes | None = None, mime: str | None = None) -> None:
+    pairs = await extract_vocab_pairs(text=text, image_bytes=image, audio_bytes=audio, mime_type=mime, ai_client=ai_client)
+    lang = "en" if pairs and all((p.get("lang") or "ar") == "en" for p in pairs) else "ar"
+    result = await asyncio.to_thread(vocab.add_cards, pairs, lang)
+    await wait_msg.edit_text(vocab_note(result))
 
 
 @dp.message(Command("bekor"))
@@ -595,6 +939,12 @@ async def on_routine_toggle(cb: CallbackQuery):
     else:
         await message.edit_reply_markup(reply_markup=markup)
     note = None
+    if all_done and cb.data.split(":")[1] == "g":
+        result = await asyncio.to_thread(growth.complete_survival, ADMIN_ID)
+        await cb.answer(("+%d XP" % result["xp"]) if result["xp"] else None)
+        if result["xp"]:
+            await message.answer(result["message"])
+        return
     if all_done:
         # Morning routine / post-Shom Qur'an -> +15 min Ibodat va Intizom (once per routine per day).
         try:
@@ -637,10 +987,14 @@ async def handle_voice(message: Message):
 async def handle_photo(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
-    wait_msg = await message.answer("📸 Dalil tahlil qilinmoqda...")
+    wants_vocab = vocab.is_vocab_request(message.caption)
+    wait_msg = await message.answer("📚 So'zlar o'qilmoqda..." if wants_vocab else "📸 Dalil tahlil qilinmoqda...")
     try:
         file = await bot.get_file(message.photo[-1].file_id)
         image = (await bot.download_file(file.file_path)).read()
+        if wants_vocab:  # an explicit vocabulary request wins over a pending proof
+            await add_vocab_from(message, wait_msg, text=message.caption, image=image, mime="image/jpeg")
+            return
         outcome = await anti_cheat.handle_proof(
             ADMIN_ID, text=message.caption, image_bytes=image, mime_type="image/jpeg", ai_client=ai_client,
         )
@@ -660,6 +1014,10 @@ async def handle_text(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
     try:
+        if vocab.is_vocab_request(message.text):  # explicit vocabulary request wins over a pending proof
+            wait_msg = await message.answer("📚 So'zlar qo'shilmoqda...")
+            await add_vocab_from(message, wait_msg, text=message.text)
+            return
         outcome = await anti_cheat.handle_proof(ADMIN_ID, text=message.text, ai_client=ai_client)
         if outcome is not None:
             reply = outcome["message"]

@@ -15,9 +15,12 @@ from dotenv import load_dotenv
 from google import genai
 
 import anti_cheat
+import curriculum
+import growth
 import routines
 from ai_service import generate_ai_response
 from notion_service import (
+    _dashboard_stats,
     add_token_or_penalty,
     create_daily_log,
     deactivate_negative_tokens,
@@ -29,6 +32,7 @@ from notion_service import (
 )
 from planner import propose_plan, save_placed_tasks
 from strategist import (
+    load_anti_cheat_rules,
     run_agent,
     format_placed,
     format_prayers,
@@ -44,7 +48,6 @@ load_dotenv()
 log = logging.getLogger(__name__)
 
 TZ = ZoneInfo("Asia/Tashkent")
-UNFINISHED_PENALTY_MINS = 15
 TELEGRAM_LIMIT = 4000
 MIN_DAILY_TASKS = 2
 
@@ -67,7 +70,11 @@ async def _deep_text(ai_client: genai.Client, prompt: str) -> str:
 
 
 async def daily_reset(bot: Bot, ai_client: genai.Client) -> None:
-    """06:00 — clear carried-over debt so the day starts at >= 0. Earned (positive) tokens stay intact."""
+    """06:00 — every gear back to 3-vites; clear carried-over debt so the day starts at >= 0."""
+    try:
+        await asyncio.to_thread(growth.reset_gears, token_day())
+    except Exception:
+        log.exception("gear reset failed (gears still expire with the day)")
     balance = await get_token_balance()
     if balance >= 0:
         log.info("06:00 reset: balance %s, nothing to clear", balance)
@@ -108,13 +115,17 @@ async def daily_briefing(bot: Bot, ai_client: genai.Client) -> None:
     time_ctx, slots = await get_time_context_and_slots(tasks)
 
     created: list[dict] = []
+    topic = await _curriculum_focus()
+    topic_text = ("Navbatdagi o'quv mavzusi (curriculum.json): %s — %s." % (topic["goal"], topic["title"])) if topic else ""
     tasks_known = not any(e.startswith("tasks") for e in ctx["errors"])  # never auto-plan on a failed read
     if tasks_known and len(tasks) < MIN_DAILY_TASKS and slots:
         try:
             placed, _dropped, _comment = await propose_plan(
                 ai_client, ctx, time_ctx, slots,
                 "Bugun uchun 2-3 ta aniq, bajariladigan vazifa tanla: P1/P2 maqsadlarga mos; "
-                "stol oynalariga Kompyuter-Fokus, avtobus oynalariga Yo'lda-Avtobus.",
+                "stol oynalariga Kompyuter-Fokus, avtobus oynalariga Yo'lda-Avtobus. "
+                + (topic_text + " O'qish vazifasi FAQAT shu bitta mavzudan bo'lsin; tasodifiy mavzu o'ylab topma."
+                   if topic_text else ""),
             )
             created = placed[:3]
             if created:
@@ -135,10 +146,12 @@ async def daily_briefing(bot: Bot, ai_client: genai.Client) -> None:
         "Ish joyi haqida hech narsa yozma.\n"
         "Foydalanuvchiga bugungi jang rejasini o'zbek tilida 6-8 qatorda yoz: bugungi asosiy maqsad, "
         "vazifalar tartibi (faqat quyidagi tayyor oynalar bo'yicha, vaqtni o'zing hisoblama), token/lock holati "
-        "va bitta aniq ko'rsatma. Markdown ishlatma.\n"
+        "va bitta aniq ko'rsatma. O'qish uchun faqat berilgan navbatdagi mavzuni tavsiya qil. Markdown ishlatma.\n"
+        "Navbatdagi o'quv mavzusi: %s\n"
         "Maqsadlar: %s\nBugungi vazifalar: %s\nSo'nggi kunlar: %s\nToken balansi: %s, lock: %s\n"
         "Bo'sh oynalar: %s\nAvtobus oynalari: %s\nNamoz vaqtlari: %s"
         % (
+            topic_text or "yo'q",
             json.dumps(ctx["goals"][:8], ensure_ascii=False, default=str),
             json.dumps([{k: t.get(k) for k in ("name", "status", "mins", "context", "start")} for t in tasks],
                        ensure_ascii=False, default=str),
@@ -163,13 +176,38 @@ async def daily_briefing(bot: Bot, ai_client: genai.Client) -> None:
         "⚔️ Kunlik jang rejasi — %s" % datetime.now(TZ).strftime("%Y-%m-%d"),
         "💰 Token balansi: %s daq%s" % (balance, lock_line),
         "🕌 %s" % format_prayers(time_ctx),
-        "",
-        text,
     ]
+    deadlines = await asyncio.to_thread(growth.nearest_deadlines, 2)
+    parts += [growth.format_deadline(d) for d in deadlines]
+    if topic:
+        parts.append(curriculum.format_item(topic))
+    parts += ["", text]
     if created:
         parts += ["", "🆕 Avto-rejalashtirilgan vazifalar:", format_placed(created)]
     parts += ["", "🟢 Bugungi bo'sh oynalar:", format_slots(time_ctx)]
     await _send(bot, "\n".join(parts))
+
+
+def unfinished_penalty(unfinished: int, gear: int, rules: dict | None = None) -> int:
+    """Token minutes for unfinished tasks: rules.json `unfinished_penalty` per task (default 0); never in gear 1/2."""
+    if gear < 3:
+        return 0
+    rules = rules if rules is not None else load_anti_cheat_rules()
+    return abs(int(rules.get("unfinished_penalty") or 0)) * int(unfinished)
+
+
+async def _curriculum_focus() -> dict | None:
+    """The single next pending curriculum item for the goal that needs time most today."""
+    try:
+        from lifeos_ui import pick_goal_focus
+
+        stats = await asyncio.to_thread(_dashboard_stats, token_day())
+        top, _ = pick_goal_focus(stats.get("weekly_goals") or [], stats["today"].get("goal_mins") or {})
+        item = await asyncio.to_thread(curriculum.next_item, top["goal"]) if top else None
+        return item or await asyncio.to_thread(curriculum.next_item)
+    except Exception:
+        log.exception("curriculum lookup failed")
+        return None
 
 
 def _streak_lines(streak: dict | None) -> list[str]:
@@ -178,7 +216,9 @@ def _streak_lines(streak: dict | None) -> list[str]:
     head = "🔥 Strek: %d kun (eng yaxshi: %d) · 🛡 %d" % (
         streak["current_streak"], streak["best_streak"], streak["freeze_shields"]
     )
-    if streak["qualified"]:
+    if streak.get("protected"):
+        lines = [head, "🪫 1-vites kuni: minimal ro'yxat bajarildi — strek himoyalandi."]
+    elif streak["qualified"]:
         lines = [head, "✅ Bugun strek shartlari bajarildi."]
         if streak["shield_earned"]:
             lines.append("🛡 +1 muzlatish qalqoni qo'lga kiritildi!")
@@ -200,7 +240,10 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
     done = [t for t in tasks if t["status"] == "Done"]
     unfinished = [t for t in tasks if t["status"] != "Done"]
     task_mins = int(sum(t["actual_mins"] for t in tasks))
-    penalty = UNFINISHED_PENALTY_MINS * len(unfinished)
+    day = token_day(now)
+    gear = await asyncio.to_thread(growth.get_gear, _admin_id(), day)
+    survived = await asyncio.to_thread(growth.survival_done, day)
+    penalty = unfinished_penalty(len(unfinished), gear)
 
     if penalty:
         await add_token_or_penalty(
@@ -212,7 +255,7 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
 
     streak = None
     try:
-        streak = await evaluate_streak(token_day(now), tasks)
+        streak = await evaluate_streak(day, tasks, gear=gear, survival_done=survived)
     except Exception:
         log.exception("streak evaluation failed")
     metrics = streak["metrics"] if streak else {}
@@ -272,8 +315,15 @@ async def daily_audit(bot: Bot, ai_client: genai.Client) -> None:
         f"➖ Jazo: -{penalty} daq" if penalty else "➖ Jazo: yo'q",
         f"💰 Token balansi: {balance} daq",
         f"🛡 Nazoratchi: bugun {rejected} ta dalil rad etildi" if rejected else "🛡 Nazoratchi: rad etilgan dalil yo'q",
-        "",
     ]
+    try:
+        xp = await asyncio.to_thread(growth.xp_summary, day)
+        report.append(f"⭐ Bugun +{xp['today_xp']} XP · daraja {xp['level']} · jami {xp['lifetime_xp']} XP")
+    except Exception:
+        log.exception("xp summary failed")
+    if gear < 3:
+        report.append(f"⚙️ {growth.GEAR_LABELS[gear]}: bajarilmagan vazifalar jarimasiz ertaga o'tadi.")
+    report.append("")
     report.extend(_streak_lines(streak))
     if unfinished:
         report.append("\nBajarilmaganlar:")

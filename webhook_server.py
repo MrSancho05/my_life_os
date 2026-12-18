@@ -11,15 +11,20 @@ from aiohttp import web
 from dotenv import load_dotenv
 
 import anti_cheat
+import curriculum
+import growth
+import resets
 import strategist
 from notion_service import (
     BUS_NUDGE_TEXT,
     GOALS,
     get_dashboard_data,
     get_lock_state,
+    get_today_tasks,
     get_token_balance,
     log_telemetry_event,
     record_device_ping,
+    token_day,
 )
 
 load_dotenv()
@@ -157,6 +162,7 @@ async def handle_activity(request: web.Request) -> web.Response:
                 f"📱 {app_name} ({device})\n"
                 f"➖ Bugun chalg'ish: -{result['distraction_total']} daq\n"
                 f"💰 Token balansi: {balance} daq",
+                reply_markup=resets.tip_keyboard(),
             )
         if result["reward"] > 0:
             await bot.send_message(
@@ -202,6 +208,19 @@ async def _pending_proof() -> dict | None:
         return None
 
 
+async def _attach_growth(data: dict) -> dict:
+    """XP, gear, deadlines, micro-steps, rewards and the next curriculum topics (SQLite/JSON only)."""
+    try:
+        tasks = (data.get("today") or {}).get("tasks") or []
+        block = await asyncio.to_thread(growth.dashboard_block, _admin_id(), tasks)
+        block["requirement"] = await asyncio.to_thread(growth.requirement_for_gear, token_day(), block["gear"]["gear"])
+        data["growth"] = block
+    except Exception:
+        log.exception("growth block failed")
+        data.setdefault("errors", []).append("growth")
+    return data
+
+
 async def handle_dashboard(request: web.Request) -> web.Response:
     try:
         data = await get_dashboard_data()
@@ -209,6 +228,7 @@ async def handle_dashboard(request: web.Request) -> web.Response:
         log.exception("get_dashboard_data failed")
         return web.json_response({"error": "failed to build dashboard"}, status=502)
     data["pending_proof"] = await _pending_proof()
+    await _attach_growth(data)
     return web.json_response(data, headers={"Cache-Control": "no-store"})
 
 
@@ -237,25 +257,160 @@ async def handle_task_complete(request: web.Request) -> web.Response:
                 await request.app[BOT_KEY].send_message(_admin_id(), outcome["message"])
             except Exception:
                 log.exception("failed to send the proof request to Telegram")
-        body = {key: outcome.get(key) for key in ("status", "message", "logged_mins", "required_mins", "goal", "task_id")}
+        body = {key: outcome.get(key) for key in ("status", "message", "logged_mins", "required_mins", "goal", "task_id", "light")}
         body["ok"] = False
         if status == "rejected":
             body["penalty"] = outcome.get("penalty", 0)
         return web.json_response(body, headers={"Cache-Control": "no-store"})
 
     # Done in Notion already; a failed dashboard refresh must not report a failed completion.
-    try:
-        data = await get_dashboard_data()
-        data["pending_proof"] = await _pending_proof()
-    except Exception:
-        log.exception("dashboard refresh after completing %s failed", task_id)
-        data = {}
-    verification = {key: outcome.get(key) for key in ("status", "method", "reward", "logged_mins", "required_mins", "message")}
+    data = await _fresh_dashboard()
+    verification = {key: outcome.get(key) for key in ("status", "method", "reward", "xp", "logged_mins", "required_mins", "message")}
     return web.json_response(
         dict(data, ok=True, verification=verification,
              completed_task={"id": task_id, "status": "Done"}),
         headers={"Cache-Control": "no-store"},
     )
+
+
+async def _fresh_dashboard() -> dict:
+    try:
+        data = await get_dashboard_data()
+        data["pending_proof"] = await _pending_proof()
+        return await _attach_growth(data)
+    except Exception:
+        log.exception("dashboard refresh failed")
+        return {}
+
+
+async def _json_body(request: web.Request) -> dict | None:
+    try:
+        data = await request.json()
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _no_store(body: dict, status: int = 200) -> web.Response:
+    return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
+
+
+async def handle_task_proof_note(request: web.Request) -> web.Response:
+    """Dashboard: answer the pending proof request of this task with a text (a 1-line note for short tasks)."""
+    task_id = request.match_info["task_id"]
+    if not NOTION_ID_RE.match(task_id):
+        return _bad("invalid task id")
+    data = await _json_body(request)
+    note = str((data or {}).get("note") or "").strip()
+    if not note or len(note) > 1000:
+        return _bad("note must be 1..1000 characters")
+    pending = await _pending_proof()
+    if pending is None or growth.norm_task_id(pending["task_id"]) != growth.norm_task_id(task_id):
+        return _no_store({"ok": False, "status": "no_pending", "message": "Bu vazifa uchun dalil kutilmayapti."})
+    try:
+        outcome = await anti_cheat.handle_proof(_admin_id(), text=note)
+    except Exception:
+        log.exception("proof note for %s failed", task_id)
+        return web.json_response({"error": "failed to verify"}, status=502)
+    if outcome is None:
+        return _no_store({"ok": False, "status": "no_pending", "message": "Dalil so'rovi muddati o'tgan. Qayta bosing."})
+    if outcome["status"] != "approved":
+        return _no_store({"ok": False, "status": outcome["status"], "message": outcome["message"], "task_id": task_id})
+    return _no_store(dict(await _fresh_dashboard(), ok=True, verification=outcome))
+
+
+async def handle_honor_pass(request: web.Request) -> web.Response:
+    task_id = request.match_info["task_id"]
+    if not NOTION_ID_RE.match(task_id):
+        return _bad("invalid task id")
+    try:
+        outcome = await anti_cheat.use_honor_pass(task_id, _admin_id())
+    except Exception:
+        log.exception("honor pass for %s failed", task_id)
+        return web.json_response({"error": "failed to update task"}, status=502)
+    if outcome["status"] == "not_found":
+        return _no_store({"ok": False, "status": "not_found", "message": outcome["message"]}, status=404)
+    if not outcome["ok"]:
+        return _no_store({k: outcome.get(k) for k in ("ok", "status", "message", "honor_left")})
+    return _no_store(dict(await _fresh_dashboard(), ok=True, verification=outcome))
+
+
+async def handle_slice(request: web.Request) -> web.Response:
+    """🔪 Bo'lakla: generate (once) and return the task's micro-steps — the client shows one at a time."""
+    task_id = request.match_info["task_id"]
+    if not NOTION_ID_RE.match(task_id):
+        return _bad("invalid task id")
+    try:
+        tasks = await get_today_tasks()
+        task = next((t for t in tasks if growth.norm_task_id(t["id"]) == growth.norm_task_id(task_id)), None)
+        if task is None:
+            return _no_store({"ok": False, "status": "not_found", "message": "Vazifa bugungi ro'yxatda topilmadi."}, 404)
+        state = await growth.ensure_steps(task, anti_cheat.infer_task_goal(task))
+        steps = await asyncio.to_thread(growth.get_steps, task["id"])
+    except Exception:
+        log.exception("slicing %s failed", task_id)
+        return web.json_response({"error": "failed to slice task"}, status=502)
+    return _no_store(dict(state, ok=True, task_id=task["id"], steps=steps))
+
+
+async def handle_micro_step_complete(request: web.Request) -> web.Response:
+    step_id = request.match_info["step_id"]
+    if not step_id.isdigit():
+        return _bad("invalid step id")
+    state = await asyncio.to_thread(growth.complete_step, int(step_id))
+    if state is None:
+        return _no_store({"ok": False, "status": "not_found"}, 404)
+    state["xp_summary"] = await asyncio.to_thread(growth.xp_summary)
+    return _no_store(dict(state, ok=True))
+
+
+async def handle_rewards(request: web.Request) -> web.Response:
+    summary = await asyncio.to_thread(growth.xp_summary)
+    rewards = await asyncio.to_thread(growth.list_rewards)
+    return _no_store({"ok": True, "xp": summary, "rewards": rewards})
+
+
+async def handle_reward_add(request: web.Request) -> web.Response:
+    data = await _json_body(request)
+    if data is None:
+        return _bad("body must be a JSON object")
+    try:
+        reward = await asyncio.to_thread(growth.add_reward, data.get("title"), data.get("xp_cost"))
+    except ValueError as exc:
+        return _bad(str(exc))
+    return _no_store({"ok": True, "reward": reward, "rewards": await asyncio.to_thread(growth.list_rewards)})
+
+
+async def handle_reward_redeem(request: web.Request) -> web.Response:
+    reward_id = request.match_info["reward_id"]
+    if not reward_id.isdigit():
+        return _bad("invalid reward id")
+    result = await asyncio.to_thread(growth.redeem_reward, int(reward_id))
+    result["xp"] = await asyncio.to_thread(growth.xp_summary)
+    return _no_store(result, status=404 if result["status"] == "not_found" else 200)
+
+
+async def handle_gear(request: web.Request) -> web.Response:
+    data = await _json_body(request)
+    if data is None:
+        return _bad("body must be a JSON object")
+    try:
+        gear = await asyncio.to_thread(growth.set_gear, _admin_id(), data.get("gear"))
+    except ValueError as exc:
+        return _bad(str(exc))
+    return _no_store({"ok": True, "gear": growth.gear_view(gear),
+                      "requirement": await asyncio.to_thread(growth.requirement_for_gear, token_day(), gear)})
+
+
+async def handle_survival(request: web.Request) -> web.Response:
+    result = await asyncio.to_thread(growth.complete_survival, _admin_id())
+    result["xp_summary"] = await asyncio.to_thread(growth.xp_summary)
+    return _no_store(result)
+
+
+async def handle_curriculum(request: web.Request) -> web.Response:
+    data = await asyncio.to_thread(curriculum.load)
+    return _no_store(dict(data, next=await asyncio.to_thread(curriculum.next_per_goal, data)))
 
 
 def _read_webapp() -> bytes | None:
@@ -295,6 +450,16 @@ def create_webhook_app(bot: Bot) -> web.Application:
     app.router.add_get("/api/token-balance", handle_token_balance)
     app.router.add_get("/api/dashboard", handle_dashboard)
     app.router.add_post("/api/tasks/{task_id}/complete", handle_task_complete)
+    app.router.add_post("/api/tasks/{task_id}/note", handle_task_proof_note)
+    app.router.add_post("/api/tasks/{task_id}/honor-pass", handle_honor_pass)
+    app.router.add_post("/api/tasks/{task_id}/slice", handle_slice)
+    app.router.add_post("/api/micro-steps/{step_id}/complete", handle_micro_step_complete)
+    app.router.add_get("/api/rewards", handle_rewards)
+    app.router.add_post("/api/rewards", handle_reward_add)
+    app.router.add_post("/api/rewards/{reward_id}/redeem", handle_reward_redeem)
+    app.router.add_post("/api/gear", handle_gear)
+    app.router.add_post("/api/gear/survival", handle_survival)
+    app.router.add_get("/api/curriculum", handle_curriculum)
     app.router.add_get("/webapp", handle_webapp)
     return app
 

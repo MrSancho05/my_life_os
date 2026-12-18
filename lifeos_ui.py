@@ -25,9 +25,10 @@ log = logging.getLogger(__name__)
 BTN_TODAY = "📋 Bugun"
 BTN_STATUS = "⚡ Holat"
 BTN_GOALS = "🎯 Maqsadlar"
+BTN_RESET = "😮‍💨 Reset"
 BTN_AGENT = "🧠 Agent"
 BTN_DASH = "📊 Dashboard"
-KEYBOARD_LAYOUT = ((BTN_TODAY, BTN_STATUS, BTN_GOALS), (BTN_AGENT, BTN_DASH))
+KEYBOARD_LAYOUT = ((BTN_TODAY, BTN_STATUS, BTN_GOALS), (BTN_RESET, BTN_AGENT, BTN_DASH))
 MAIN_BUTTONS = tuple(text for row in KEYBOARD_LAYOUT for text in row)
 
 AGENT_ROLE_BUTTONS = (
@@ -40,7 +41,7 @@ KB_REFRESH_TEXT = "⌨️ Menyu yangilandi — pastdagi tugmalardan foydalaning.
 
 
 def build_main_reply_keyboard() -> ReplyKeyboardMarkup:
-    """The persistent bottom keyboard: 3 buttons on the first row, 2 on the second."""
+    """The persistent bottom keyboard: a symmetrical 2x3 grid."""
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=text) for text in row] for row in KEYBOARD_LAYOUT],
         resize_keyboard=True,
@@ -188,20 +189,55 @@ def lock_reason_text(data: dict[str, Any]) -> str:
     return "hammasi tayyor"
 
 
-def format_today_view(tasks: list[dict[str, Any]], pending: dict[str, Any] | None = None) -> tuple[str, dict[str, Any] | None]:
-    """Text of the 📋 Bugun button and the task its ✓ Bajarildi button belongs to."""
-    if not tasks:
-        return "📋 Bugun hali vazifa yo'q. Botga yozing yoki /plan yuboring.", None
+def _deadline_lines(deadlines: list[dict[str, Any]] | None) -> list[str]:
+    import growth
+
+    return [growth.format_deadline(d) for d in (deadlines or [])[:2]]
+
+
+def format_today_view(
+    tasks: list[dict[str, Any]],
+    pending: dict[str, Any] | None = None,
+    gear: int = 3,
+    deadlines: list[dict[str, Any]] | None = None,
+    next_topic: dict[str, Any] | None = None,
+    micro: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """Text of the 📋 Bugun button and the task its buttons belong to (gear-aware, single focus)."""
+    import curriculum
+    import growth
+
+    tail = _deadline_lines(deadlines)
+    if gear == 1:
+        lines = ["🪫 1-vites (5–10 daq) — bugun faqat minimal ro'yxat:"]
+        lines += ["⬜ %s" % item for item in growth.SURVIVAL_CHECKLIST]
+        lines += ["", "Strek himoyalangan, jarima yo'q. %s" % growth.ZERO_DAYS_REMINDER]
+        return "\n".join(lines + ([""] + tail if tail else [])), None
+    if not tasks or all(t.get("status") == "Done" for t in tasks):
+        head = ("🎉 Bugungi barcha vazifalar bajarildi (%d/%d)." % (len(tasks), len(tasks))) if tasks else \
+            "📋 Bugun hali vazifa yo'q."
+        lines = [head, curriculum.format_item(next_topic)] if next_topic or not tasks else [head]
+        return "\n".join(lines + ([""] + tail if tail else [])), None
     task, waiting = select_focus_task(tasks)
-    if task is None:
-        return "🎉 Bugungi barcha vazifalar bajarildi (%d/%d)." % (len(tasks), len(tasks)), None
     mark = "[!] " if ns.is_priority_task(task) and "[!]" not in task.get("name", "") else ""
     lines = ["🎯 Hozirgi vazifa:", "%s%s" % (mark, task["name"]), "⏱ Tavsiya: %d daq" % int(task.get("mins") or 0)]
     if pending and ns_same(pending.get("task_id"), task.get("id")):
-        lines.append("🛡 Dalil kutilmoqda — rasm, ovoz yoki aniq matn yuboring (/bekor — bekor qilish).")
-    if waiting:
+        if pending.get("light"):
+            lines.append("📝 1 qatorlik izoh kutilmoqda — nima qilganingizni yozing (/bekor — bekor qilish).")
+        else:
+            lines.append("🛡 Dalil kutilmoqda — rasm, ovoz yoki aniq matn yuboring (/bekor — bekor qilish).")
+    if micro and micro.get("current"):
+        lines.append("🔪 Joriy bo'lak: %s (%d daq) · qolgan bo'laklar: %d" % (
+            micro["current"]["text"], micro["current"]["est_mins"], micro["remaining"]))
+    if gear == 2:
+        lines += ["", "⚙️ 2-vites (40%): faqat shu vazifa +"] + ["• %s" % x for x in growth.GEAR2_EXTRAS]
+        if waiting:
+            lines.append("Qolgan %d ta vazifa ertaga — jarimasiz." % waiting)
+    elif waiting:
         lines.append("")
         lines.append("Navbatda yana %d ta vazifa" % waiting)
+    if tail:
+        lines += [""] + tail
     return "\n".join(lines), task
 
 
@@ -243,6 +279,23 @@ def format_status(data: dict[str, Any], pending: dict[str, Any] | None = None) -
     ]
     if pending:
         lines += ["", "🛡 Dalil kutilmoqda: %s" % (pending.get("task_title") or "vazifa")]
+    growth_block = data.get("growth") or {}
+    xp = growth_block.get("xp") or {}
+    gear = (growth_block.get("gear") or {}).get("label")
+    if xp or gear:
+        lines += [""]
+        if gear:
+            lines.append("⚙️ Bugun: %s" % gear)
+        if xp:
+            lines.append("⭐ Daraja %d · %d XP (sarflash mumkin: %d) · 🛡 Honor Pass %d/%d" % (
+                xp.get("level", 1), xp.get("lifetime_xp", 0), xp.get("spendable_xp", 0),
+                xp.get("honor_passes_left", 0), xp.get("honor_passes_per_week", 2)))
+    freedom = growth_block.get("sunday_freedom") or {}
+    if freedom.get("active"):
+        lines.append("🌴 Yakshanba erkinligi: hafta %d%% bajarildi — hammasi ochiq." % int(round(freedom.get("ratio", 0) * 100)))
+    tail = _deadline_lines(growth_block.get("deadlines"))
+    if tail:
+        lines += [""] + tail
     return "\n".join(lines)
 
 
@@ -258,12 +311,90 @@ def format_goal_view(data: dict[str, Any]) -> str:
     ]
     if others:
         lines += ["", "Yana %d ta maqsad navbatda" % len(others)]
+    topic = (data.get("curriculum_next") or {}).get(top["goal"])
+    if topic:
+        lines += ["📚 Keyingi mavzu: %s" % topic["title"]]
     return "\n".join(lines)
 
 
-def build_done_keyboard(task: dict[str, Any] | None) -> InlineKeyboardMarkup | None:
+def build_done_keyboard(task: dict[str, Any] | None, honor_left: int = 0) -> InlineKeyboardMarkup | None:
+    """✓ Bajarildi + 🔪 Bo'lakla (+ 🛡 Honor Pass while passes are left this week)."""
     if task is None:
         return None
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="✓ Bajarildi", callback_data="done:%s" % task["id"])]]
-    )
+    rows = [[InlineKeyboardButton(text="✓ Bajarildi", callback_data="done:%s" % task["id"]),
+             InlineKeyboardButton(text="🔪 Bo'lakla", callback_data="slice:%s" % task["id"])]]
+    if honor_left > 0:
+        rows.append([InlineKeyboardButton(text="🛡 Honor Pass (%d)" % honor_left, callback_data="honor:%s" % task["id"])])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def build_gear_keyboard(current: int) -> list[list[InlineKeyboardButton]]:
+    return [[InlineKeyboardButton(text=("● " if g == current else "") + "%d-vites" % g, callback_data="gear:%d" % g)
+             for g in (1, 2, 3)]]
+
+
+def build_status_keyboard(gear: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=build_gear_keyboard(gear) + [
+        [InlineKeyboardButton(text="🏆 XP Do'kon", callback_data="xp:shop")]])
+
+
+def build_goals_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📚 So'z / Quiz", callback_data="vocab:quiz"),
+         InlineKeyboardButton(text="⬇️ Quizlet", callback_data="vocab:export")],
+        [InlineKeyboardButton(text="🏆 XP Do'kon", callback_data="xp:shop")],
+    ])
+
+
+def format_shop(summary: dict[str, Any], rewards: list[dict[str, Any]]) -> str:
+    lines = [
+        "🏆 XP Do'kon",
+        "⭐ Daraja %d · umrbod XP: %d (keyingi darajaga %d)" % (
+            summary["level"], summary["lifetime_xp"], summary["next_level_in"]),
+        "💎 Sarflash mumkin: %d XP" % summary["spendable_xp"],
+        "🛡 Honor Pass: %d/%d (bu hafta)" % (summary["honor_passes_left"], summary["honor_passes_per_week"]),
+        "",
+    ]
+    if not rewards:
+        lines.append("Mukofot yo'q — Kotib orqali qo'shing (masalan: «Kino kechasi 800 XP»).")
+    for r in rewards:
+        mark = "✅" if summary["spendable_xp"] >= r["xp_cost"] else "🔒"
+        lines.append("%s %s — %d XP" % (mark, r["title"], r["xp_cost"]))
+    lines += ["", "Umrbod XP hech qachon kamaymaydi: mukofot olish faqat «sarflash mumkin» qismidan."]
+    return "\n".join(lines)
+
+
+def build_shop_keyboard(summary: dict[str, Any], rewards: list[dict[str, Any]]) -> InlineKeyboardMarkup | None:
+    rows = [[InlineKeyboardButton(text="🎁 %s (%d)" % (r["title"][:40], r["xp_cost"]), callback_data="xp:redeem:%d" % r["id"])]
+            for r in rewards if summary["spendable_xp"] >= r["xp_cost"]]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def _micro_xp() -> int:
+    import growth
+
+    return int(growth.xp_rules()["micro_step_xp"])
+
+
+def format_micro_step(state: dict[str, Any], title: str = "") -> str:
+    if state.get("all_done"):
+        return "🔪 «%s»: barcha bo'laklar tayyor ✅\nEndi vazifani yakunlaysizmi?" % (title or "vazifa")
+    step = state.get("current") or {}
+    lines = ["🔪 %s" % (title or "Vazifa"),
+             "Hozirgi bo'lak (%d/%d): %s" % (state.get("done", 0) + 1, state.get("total", 0), step.get("text", "")),
+             "⏱ ~%d daq" % int(step.get("est_mins") or 5)]
+    if state.get("remaining"):
+        lines.append("Qolgan bo'laklar: %d" % state["remaining"])
+    return "\n".join(lines)
+
+
+def build_micro_keyboard(state: dict[str, Any]) -> InlineKeyboardMarkup | None:
+    if state.get("all_done"):
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✓ Bajarildi", callback_data="done:%s" % state["task_id"])]])
+    step = state.get("current")
+    if not step:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✓ Tayyor (+%d XP)" % int(_micro_xp()), callback_data="ms:%d" % step["id"]),
+        InlineKeyboardButton(text="▶ 5 daq", callback_data="timer5")]])

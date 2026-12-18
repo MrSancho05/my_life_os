@@ -83,16 +83,23 @@ Qoidalar:
 - Vazifalar (Tasks), maqsadlar, tokenlar va kunlik log (Daily Log) shu yerda saqlanadi.
 - Notion — **maqsad emas, faqat yordamchi vosita** (pastda batafsil).
 
-**Pastki 5 ta doimiy tugma:**
+**Pastki 6 ta doimiy tugma (2 qator × 3):**
+
+| 1-qator | 📋 Bugun | ⚡ Holat | 🎯 Maqsadlar |
+|---|---|---|---|
+| **2-qator** | **😮‍💨 Reset** | **🧠 Agent** | **📊 Dashboard** |
+
 | Tugma | Nima qiladi |
 |---|---|
-| 📋 Bugun | Bitta eng muhim vazifa (`[!]` birinchi), qolganlari "Navbatda yana N ta" deb yashiriladi. Ostida **✓ Bajarildi** (anti-cheat orqali). |
-| ⚡ Holat | Qulf holati va sababi, balans, bugungi fokus/yo'l/chalg'ish, strek va qalqonlar, qurilmalar oxirgi marta qachon ko'ringanligi, bugungi fokus maqsadi. |
-| 🎯 Maqsadlar | Hozir ustuvor bitta maqsad va bugun aniq necha daqiqa kerakligi; qolganlari soni. |
+| 📋 Bugun | Bitta eng muhim vazifa (`[!]` birinchi), qolganlari "Navbatda yana N ta" deb yashiriladi. Ostida **✓ Bajarildi**, **🔪 Bo'lakla** va **🛡 Honor Pass**. Eng yaqin 2 ta muddat (deadline) ham shu yerda. |
+| ⚡ Holat | Qulf holati va sababi, balans, fokus/yo'l/chalg'ish, strek, qurilmalar, **vites (1/2/3)**, **XP va daraja**, Honor Pass soni, 2 ta muddat. Ostida vites tugmalari va **🏆 XP Do'kon**. |
+| 🎯 Maqsadlar | Ustuvor maqsad, bugun kerakli daqiqa va **📚 keyingi o'quv mavzusi**. Ostida **📚 So'z / Quiz**, **Quizlet eksport** va **🏆 XP Do'kon**. |
+| 😮‍💨 Reset | Ishga kirisha olmayotganingizda 5 ta psixologik "qayta boshlash" usuli (pastda 5.2-bo'lim). |
 | 🧠 Agent | 4 rol: 🧭 Strateg, 🛡 Nazoratchi, 📈 Xulosa, ✍️ Kotib. |
 | 📊 Dashboard | Panelni ochadi. |
 - Tugmalar yo'qolsa yoki eskirsa: `/kb` yuboring. Bot yangilanganda (yoki tunnel manzili o'zgarganda) tugmalar **jimgina**, bitta xabar bilan o'zi yangilanadi.
 - **✍️ Kotib** — 10 daqiqa davomida yozgan/aytgan narsangiz vazifa yoki jadval o'zgarishiga aylanadi. Kotib vazifani o'zi "bajarildi" qila olmaydi va token bera olmaydi.
+  - Kotib yana: **mukofot qo'shadi yoki o'zgartiradi** ("Do'konga 'Pizza kechasi' 1200 XP qo'sh"), **o'quv rejasiga mavzu qo'shadi** yoki **mavzuni bajarildi deb belgilaydi**.
 
 **Dashboard (panel):**
 - Panelni ochish uchun botdagi "📊 Dashboard" yoki "🚀 LIFE OS COMMAND CENTER" tugmasini bosing.
@@ -143,7 +150,7 @@ Muhim nozikliklar:
 |---|---|
 | Har **15 daqiqa** fokus (istalgan maqsad, kun davomida yig'iladi) | **+5 token** |
 | Har **1 daqiqa** chalg'ish | **−1 token** |
-| 22:15 da **bajarilmagan har bir** bugungi vazifa | **−15 token** (Jazo-Cheklov) |
+| 22:15 da **bajarilmagan** bugungi vazifa | **0 token** (jarima o'chirilgan; `rules.json` da sozlanadi) |
 | Ertalabki (06:00) yoki Qur'on rutinasini to'liq belgilash | Ibodatga **15 daqiqa** fokus yoziladi (bu ham tokenga qo'shiladi) |
 | Vazifa **tasdiqlansa** (telemetriya, dalil yoki halol Ibodat tasdig'i) | **+5 token** |
 | Bir vazifaning dalili bir kunda **2-marta va undan ko'p** rad etilsa | har rad uchun **−10 token** |
@@ -200,8 +207,19 @@ Avval tizim tekshiradi. Sozlamalar `rules.json` faylidagi `anti_cheat` bo'limida
   - "qildim", "bajarildi", "ok" kabi so'zlar va 20 belgidan qisqa matn — rad;
   - bo'sh rasm, bo'sh yoki 3 soniyadan qisqa ovoz — rad.
 - Keyin AI dalilni vazifaga solishtiradi. Mos bo'lmasa yoki shubhali bo'lsa — rad.
-- Tasdiqlansa: vazifa "Done" bo'ladi va **+5 token** beriladi.
-- Rad etilsa: sababi yoziladi. Bir vazifa bir kunda **2-marta va undan ko'p** rad etilsa, har safar **−10 token**.
+- Tasdiqlansa: vazifa "Done" bo'ladi, **+5 token** va **+25 XP** beriladi.
+- Rad etilsa: sababi yoziladi. Birinchi 2 ta rad — jarimasiz. Bir vazifa bir kunda **3-marta va undan ko'p** rad etilsa, har safar **−5 token**.
+
+**Yengil dalil (qisqa vazifalar).**
+- Rejadagi vaqti **45 daqiqadan kam** vazifada telemetriya yetmasa, rasm/ovoz shart emas.
+- Bot (yoki panel) **1 qatorlik izoh** so'raydi: masalan, "Quizlet'da 15 ta so'z, 2 ta xato".
+- Izoh aniq bo'lsa — darrov tasdiqlanadi. "qildim", "ok" kabi umumiy so'zlar — rad (3-raddan boshlab −5 token).
+- Izohni panelning o'zida ham yozish mumkin ("Yuborish" tugmasi).
+
+**🛡 Honor Pass (halol so'z).**
+- Haftasiga **2 ta**. Dalil bera olmaydigan holatlar uchun (masalan, internet yo'q).
+- Bosilsa, vazifa halol so'zingiz bilan yakunlanadi: +25 XP, +5 token.
+- Hafta dushanba 06:00 da yangilanadi. Ishlatilmagan pass keyingi haftaga o'tmaydi.
 - AI texnik sabab bilan javob bermasa, bu rad hisoblanmaydi — dalilni qayta yuboring.
 - Dalil kutayotganda oddiy savol yozsangiz, u ham dalil deb tekshiriladi. Avval `/bekor` buyrug'ini yuboring.
 - 22:15 dagi hisobotda bugun nechta dalil rad etilgani ko'rsatiladi.
@@ -256,8 +274,74 @@ Panelning "Bugungi 3 qoida" kartasida qaysi qoida bajarilgani (✓) yoki bajaril
 90 kunlik issiqlik xaritasi ranglari:
 - yashil — mukammal;
 - to'q yashil — bajarilgan;
-- ko'k — qalqon ishlatilgan;
+- ko'k — qalqon ishlatilgan yoki 1-vites bilan himoyalangan;
 - qizil — uzilgan.
+
+### 5.1. 3 vites (Gear) rejimi
+
+Har kuni ertalab vites **3** ga qaytadi (06:00). Kayfiyat yoki vaqtga qarab Holat'da yoki panelda o'zgartiring:
+
+| Vites | Nima talab qilinadi | Jarima |
+|---|---|---|
+| **3-vites** (odatiy) | Barcha vazifalar va to'liq fokus normasi | Odatiy |
+| **2-vites** (og'ir kun) | Faqat **1 ta asosiy vazifa** + 10 daq yo'l quiz + 5 vaqt namoz. Fokus normasi 40% ga tushadi | Qolgan vazifalar ertaga — **jarimasiz** |
+| **1-vites** (omon qolish) | Faqat 4 bandlik ro'yxat: **5 vaqt namoz**, **5 ta otjimaniya**, **3 ta arabcha so'z**, **ML faylni 5 daqiqa ochish** | **Nol jarima**, ro'yxat to'liq bajarilsa strek himoyalanadi (+15 XP) |
+
+- 1-vites kuni strekni **oshirmaydi**, faqat uzilishdan saqlaydi. Qalqon ham sarflanmaydi.
+- Ro'yxat bajarilmasa — oddiy qoida ishlaydi (qalqon yoki uzilish).
+- Qoida: **ketma-ket 2 kun nol bo'lmasin.**
+
+### 5.2. 😮‍💨 Reset — 5 ta qayta boshlash usuli
+
+| Usul | Nima qilasiz |
+|---|---|
+| ⏱ 5 daq qoidasi | Faqat 5 daqiqa ishlang. Bot vazifani bo'laklaydi va 5 daqiqalik taymer qo'yadi. |
+| 🌬 Nafas (90 son) | 4 soniya nafas olish, 6 soniya chiqarish — 90 soniya. |
+| 🧭 Agar–Unda | Hozirgi vaqt oynasi uchun tayyor reja: "Agar telefonni olsam, unda…". |
+| 🌊 10 daq kutish | Xohish to'lqinini kuzating: 10 daqiqa kuting, keyin qaror qiling. |
+| 🪫 1-vitesga o'tish | Bugun juda og'ir bo'lsa — omon qolish ro'yxatiga o'tasiz. |
+
+Chalg'ish ogohlantirishlari ostida ham **😮‍💨 Qayta boshlash** tugmasi bor.
+
+### 5.3. 🔪 Bo'lakla (vazifani kichik qadamlarga bo'lish)
+
+- Bugun ko'rinishida yoki panelda **🔪 Bo'lakla** ni bosing.
+- Vazifa **3–5 ta kichik qadamga** bo'linadi (har biri 5–15 daqiqa, birinchisi ≤5 daqiqa). AI ishlamasa, tayyor shablon ishlatiladi.
+- Bir vaqtda **faqat bitta qadam** ko'rinadi va "Qolgan bo'laklar: N" yoziladi.
+- Har bir qadam uchun **✓ Tayyor (+5 XP)**. Panelda 5 daqiqalik taymer ham bor (▶ / ⏸ / ↺).
+- Barcha qadamlar tugagach, odatdagidek **Bajarildi** ni bosasiz.
+
+### 5.4. XP, daraja va 🏆 XP Do'kon
+
+- XP — **doimiy** ball. Tokendan farqli, hech qachon yechilmaydi:
+  - har bir fokus daqiqasi — **+1 XP**;
+  - tasdiqlangan vazifa — **+25 XP**;
+  - bo'lak (micro-step) — **+5 XP**;
+  - quizdagi to'g'ri javob — **+3 XP**;
+  - 1-vites ro'yxati — **+15 XP**.
+- **Daraja** = 1 + (umrbod XP ÷ 500).
+- **XP Do'kon** — real hayotdagi mukofotlar. Mukofot olganda faqat **"sarflash mumkin"** XP kamayadi; umrbod XP va daraja o'zgarmaydi.
+- Boshlang'ich mukofotlar: Sevimli kofe/shirinlik (300), Erkin kino/o'yin kechasi (800), Yangi kitob yoki do'stlar bilan o'tirish (1500), 1-ML loyiha marra bayrami (3000). Kotib orqali o'zgartirsa bo'ladi.
+
+### 5.5. Muddatlar (deadlines) va Yakshanba erkinligi
+
+- `rules.json` dagi 4 ta muddat: 1-ML loyiha (2027-01-15), 200 ta faol arabcha so'z (2027-02-01), 90 kunlik ibodat mavsumi (2027-03-18), 3 ML loyiha + 800 so'z + 15 ariza (2027-06-01).
+- Eng yaqin 2 tasi Holat, Bugun va panelda "N kun" bo'lib ko'rinadi.
+- **Yakshanba erkinligi:** Dushanba–Shanba vazifalarining **kamida 85%** bajarilgan bo'lsa, yakshanba **14:00 dan** hamma narsa ochiq (qulf yo'q). Hisob 22:15 audit natijalaridan olinadi.
+
+### 5.6. O'quv rejasi (`curriculum.json`)
+
+- Har 5 maqsad uchun 80/20 tartibdagi mavzular ro'yxati.
+- Ertalabki 07:30 brifing, Strateg va Bugun ko'rinishi **faqat navbatdagi bitta mavzuni** taklif qiladi.
+- Yangi mavzu qo'shish yoki bajarildi deb belgilash: Kotibga yozing ("Arab tiliga 'Fe'l zamonlari' mavzusini qo'sh").
+- Bot o'zgartirgan nusxa serverda `data/curriculum.json` da saqlanadi (git'ga tushmaydi).
+
+### 5.7. So'zlar va Quiz (takrorlash tizimi)
+
+- Botga **"so'zlarni qo'sh"** deb rasm, ovoz yoki matn yuboring (masalan, `كتاب - kitob`). Bot juftliklarni ajratib, kartochka qiladi; takrorlarini o'tkazib yuboradi.
+- Dalil kutilayotgan bo'lsa, xabar avval dalil sifatida tekshiriladi. So'z qo'shish uchun "so'z" so'zini aniq yozing.
+- `/quiz` — Telegram quiz so'rovnomalari. To'g'ri javob — **+3 XP**. Takrorlash oralig'i: 1 → 3 → 7 → 21 → 60 kun; xato bo'lsa — ertaga yana.
+- `/export_quizlet` — barcha kartochkalarni Quizlet'ga import qilish uchun `.txt` (TSV) fayl qilib yuboradi.
 
 ---
 
@@ -293,16 +377,16 @@ Panelning "Bugungi 3 qoida" kartasida qaysi qoida bajarilgani (✓) yoki bajaril
 
 **Panelni (dashboard) qanday ishlatish:**
 - Pastda atigi 2 ta bo'lim bor:
-  - **Bugun** — OCHIQ / QULFLANGAN holati va sababi, token balansi, 3 raqam (**Fokus**, **Yo'l**, **Chalg'ish**), hozirgi bitta vazifa va **Bajarildi** tugmasi, "Qurilmalar holati" (Kompyuter, Telefon, Yo'l kuzatuvi).
-  - **Tahlil** — joriy strek, rekord, qalqon (X/2), 3 shart, 5 maqsad bo'yicha haftalik chiziqlar va oxirgi 7 kunlik grafik.
+  - **Bugun** — OCHIQ / QULFLANGAN holati va sababi, token balansi, **vites tanlagich (1/2/3)**, eng yaqin **2 ta muddat**, 3 raqam (**Fokus**, **Yo'l**, **Chalg'ish**), hozirgi bitta vazifa: **Bajarildi**, **🔪 Bo'lakla** (bitta qadam + 5 daqiqalik taymer), **🛡 Honor Pass**; pastda "Qurilmalar holati".
+  - **Tahlil** — **daraja va XP chizig'i**, **XP Do'kon** (mukofotni "Olish"), joriy strek, rekord, qalqon (X/2), 3 shart, 5 maqsad bo'yicha haftalik chiziqlar va keyingi mavzu, oxirgi 7 kunlik grafik.
 - Vazifani tugatgach **"Bajarildi"** ni bosing.
   - Telemetriya yetarli bo'lsa — darrov tasdiqlanadi (+5 token).
-  - Yetmasa — "Dalil kerak" bloki chiqadi va dalilni Telegram'da botga yuborasiz.
+  - Yetmasa — "Dalil kerak" bloki chiqadi: qisqa vazifa uchun izohni shu yerning o'zida yozasiz, uzun vazifa uchun rasm/ovozni Telegram'da botga yuborasiz.
 - Yuqoridagi **⟳** — yangilash. Panel o'zi ham har 60 soniyada yangilanadi.
 - Qurilma nuqtasi: yashil — 10 daqiqa ichida ko'rilgan, sariq — 1 soat ichida, kulrang — yo'q.
 
 **22:15 — Kunlik audit (hisob-kitob).**
-1. Bugungi har bir bajarilmagan vazifa uchun **−15 token**.
+1. Bajarilmagan vazifa uchun jarima endi **0** (`rules.json` → `anti_cheat.unfinished_penalty`). 1- va 2-vites kunlari jarima umuman yo'q.
 2. **Strek** tekshiriladi (3 qoida va qalqon).
 3. Notion'dagi **Daily Log**ga yoziladi:
    - fokus daqiqalari;

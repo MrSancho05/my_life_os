@@ -8,7 +8,9 @@
   },
   "anti_cheat": {
     "min_telemetry_ratio": 0.7,
-    "repeat_reject_penalty": -10,
+    "ai_proof_min_planned_mins": 45,
+    "repeat_reject_penalty": -5,
+    "repeat_reject_threshold": 3,
     "completion_reward": 5,
     "proof_window_mins": 180,
     "min_proof_text_chars": 20,
@@ -18,8 +20,24 @@
       "after_mins": 180
     },
     "vague_phrases": [
-      "qildim", "qilindi", "bajarildi", "bajardim", "ok", "okay", "ok bo'ldi", "tayyor", "done", "ha",
-      "bo'ldi", "boldi", "tugadi", "tugatdim", "hammasi joyida", "+", "✅", "👍"
+      "qildim",
+      "qilindi",
+      "bajarildi",
+      "bajardim",
+      "ok",
+      "okay",
+      "ok bo'ldi",
+      "tayyor",
+      "done",
+      "ha",
+      "bo'ldi",
+      "boldi",
+      "tugadi",
+      "tugatdim",
+      "hammasi joyida",
+      "+",
+      "✅",
+      "👍"
     ],
     "proof_rules": {
       "ML & Career": "Kod yoki natija (output) skrinshoti, yoki GitHub commit havolasi",
@@ -28,6 +46,43 @@
       "Universitet (80/20)": "Konspekt yoki topshiriq rasmi, yoki 2 gaplik qisqa mazmun",
       "Ibodat va Intizom": "Halol tasdiq — faqat ruxsat etilgan vaqt oynasida, og'ir dalil talab qilinmaydi"
     },
-    "default_proof_rule": "Ish natijasining skrinshoti/rasmi yoki aniq mazmunli qisqa ovozli xabar"
-  }
+    "default_proof_rule": "Ish natijasining skrinshoti/rasmi yoki aniq mazmunli qisqa ovozli xabar",
+    "unfinished_penalty": 0,
+    "light_note_min_chars": 8
+  },
+  "xp_rules": {
+    "focus_xp_per_min": 1,
+    "task_complete_xp": 25,
+    "micro_step_xp": 5,
+    "quiz_correct_xp": 3,
+    "gear1_survival_xp": 15,
+    "weekly_freedom_ratio": 0.85,
+    "honor_passes_per_week": 2
+  },
+  "deadlines": [
+    {
+      "id": "ml_p1",
+      "goal": "ML & Career",
+      "title": "1-ML loyiha (GitHub + demo)",
+      "date": "2027-01-15"
+    },
+    {
+      "id": "arab_200",
+      "goal": "Arab Tili",
+      "title": "200 ta faol arabcha so'z",
+      "date": "2027-02-01"
+    },
+    {
+      "id": "ibodat_90",
+      "goal": "Ibodat va Intizom",
+      "title": "90 kunlik ibodat mavsumi",
+      "date": "2027-03-18"
+    },
+    {
+      "id": "june_big",
+      "goal": "ML & Career",
+      "title": "3 ML loyiha + 800 so'z + 15 ariza",
+      "date": "2027-06-01"
+    }
+  ]
 }

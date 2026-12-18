@@ -8,7 +8,12 @@ Layer 1 — telemetry gate: a task is approved automatically only when telemetry
 Layer 2 — proof request: otherwise the task is NOT marked Done; it waits in `pending_proofs` and the
           user is asked for the goal's proof (screenshot, voice note or a concrete summary).
 Layer 3 — Nazoratchi: the proof is checked by strategist.verify_task_proof (deterministic filter + AI).
-          Repeated rejections of the same task on the same day cost `repeat_reject_penalty` tokens.
+          From the `repeat_reject_threshold`-th rejection of the same task on the same day, each one costs
+          `repeat_reject_penalty` tokens.
+
+Fairness: a task planned for less than `ai_proof_min_planned_mins` needs no heavy proof — a concrete
+one-line note is enough. Up to `honor_passes_per_week` Honor Passes per ISO week bypass the gate.
+Every approval also adds permanent XP (growth.award_task_xp).
 
 "Ibodat va Intizom" needs no heavy proof: an honest confirmation is accepted inside its time window.
 Every verdict is written to `verification_log`.
@@ -32,6 +37,8 @@ METHOD_HONEST = "honest"
 METHOD_PHOTO = "ai_photo"
 METHOD_VOICE = "ai_voice"
 METHOD_TEXT = "ai_text"
+METHOD_NOTE = "note"
+METHOD_HONOR = "honor_pass"
 
 # Goal inference from a task's name/context when Notion carries no explicit Goal (first match wins).
 GOAL_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -82,7 +89,7 @@ def evaluate_gate(planned_mins: int, logged_mins: int, ratio: float) -> dict[str
     return {"approved": logged >= required, "logged_mins": logged, "required_mins": required}
 
 
-def should_penalize(rejections_today: int, threshold: int = 2) -> bool:
+def should_penalize(rejections_today: int, threshold: int = 3) -> bool:
     """Every rejection from the `threshold`-th one on (same task, same day) costs the repeat penalty."""
     return rejections_today >= threshold
 
@@ -195,14 +202,16 @@ def rejected_today(day: str) -> int:
     return int(row[0])
 
 
-def set_pending_proof(user_id: int, task_id: str, task_title: str, goal: str | None, now: datetime | None = None) -> None:
+def set_pending_proof(
+    user_id: int, task_id: str, task_title: str, goal: str | None, now: datetime | None = None, light: bool = False,
+) -> None:
     ns._ensure_db()
     with closing(ns._connect()) as conn:
         with conn:
             conn.execute(
-                "INSERT OR REPLACE INTO pending_proofs (user_id, task_id, task_title, goal, requested_at)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (int(user_id), task_id, task_title, goal, _now_stamp(now)),
+                "INSERT OR REPLACE INTO pending_proofs (user_id, task_id, task_title, goal, requested_at, light)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (int(user_id), task_id, task_title, goal, _now_stamp(now), int(bool(light))),
             )
 
 
@@ -210,11 +219,11 @@ def get_pending_proof(user_id: int) -> dict[str, Any] | None:
     ns._ensure_db()
     with closing(ns._connect()) as conn:
         row = conn.execute(
-            "SELECT task_id, task_title, goal, requested_at FROM pending_proofs WHERE user_id = ?", (int(user_id),)
+            "SELECT task_id, task_title, goal, requested_at, light FROM pending_proofs WHERE user_id = ?", (int(user_id),)
         ).fetchone()
     if row is None:
         return None
-    return {"task_id": row[0], "task_title": row[1], "goal": row[2], "requested_at": row[3]}
+    return {"task_id": row[0], "task_title": row[1], "goal": row[2], "requested_at": row[3], "light": bool(row[4])}
 
 
 def clear_pending_proof(user_id: int, task_id: str | None = None) -> bool:
@@ -239,7 +248,33 @@ def pending_expired(pending: dict[str, Any], now: datetime | None = None, window
     return (now or datetime.now(ns.TZ)) > requested + timedelta(minutes=window)
 
 
+def needs_heavy_proof(planned_mins: int, cfg: dict[str, Any] | None = None) -> bool:
+    """AI proof only for tasks planned for at least `ai_proof_min_planned_mins` (default 45)."""
+    cfg = cfg if cfg is not None else rules()
+    return int(planned_mins or 0) >= int(cfg.get("ai_proof_min_planned_mins") or 0)
+
+
+def light_note_problem(text: str | None, cfg: dict[str, Any] | None = None) -> str | None:
+    """Why a one-line note is not enough (None = acceptable): too short, or only a vague "done"."""
+    cfg = cfg if cfg is not None else rules()
+    note = re.sub(r"\s+", " ", (text or "")).strip()
+    if len(note) < int(cfg.get("light_note_min_chars") or 8):
+        return "Izoh juda qisqa — nima qilganingizni 1 qatorda yozing (masalan: «15 ta so'z takrorladim»)."
+    vague = {strategist._normalize_text(p) for p in cfg.get("vague_phrases") or []}
+    if strategist._normalize_text(note).rstrip("!.") in vague:
+        return "«%s» — bu dalil emas. Aniq nima qilganingizni 1 qatorda yozing." % note[:40]
+    return None
+
+
 # --------------------------------------------------------------------------- orchestration
+
+def light_request_text(task_title: str, logged: int, required: int) -> str:
+    return (
+        "📝 «%s» — qisqa vazifa (telemetriya %d/%d daq).\n"
+        "Og'ir dalil shart emas: nima qilganingizni 1 qatorda yozing (rasm yoki ovoz ham bo'ladi).\n"
+        "Bekor qilish: /bekor" % (task_title, logged, required)
+    )
+
 
 def proof_request_text(task_title: str, goal: str | None, logged: int, required: int) -> str:
     ratio = float(rules().get("min_telemetry_ratio") or 0.7)
@@ -265,6 +300,13 @@ async def approve_task(
     await asyncio.to_thread(log_verification, day, task_id, goal, method, "approved", reason, credited_mins)
     if user_id is not None:
         await asyncio.to_thread(clear_pending_proof, user_id, task_id)
+    xp = 0
+    try:
+        import growth
+
+        xp = await asyncio.to_thread(growth.award_task_xp, task_id, task_title, goal, day)
+    except Exception:
+        log.exception("task XP for %s failed (task stays Done)", task_id)
     reward = abs(int(rules().get("completion_reward") or 0))
     if reward:
         try:
@@ -275,19 +317,19 @@ async def approve_task(
         except Exception:
             log.exception("completion reward for %s failed (task stays Done)", task_id)
             reward = 0
-    return {"reward": reward}
+    return {"reward": reward, "xp": xp}
 
 
 async def register_rejection(
     user_id: int, task_id: str, task_title: str, goal: str | None, method: str, reason: str,
     day: str | None = None,
 ) -> dict[str, Any]:
-    """Write a 'rejected' verdict; from the 2nd rejection of the task today on, apply the repeat penalty."""
+    """Write a 'rejected' verdict; from the `repeat_reject_threshold`-th rejection today on, apply the penalty."""
     day = day or ns.token_day()
     await asyncio.to_thread(log_verification, day, task_id, goal, method, "rejected", reason)
     count = await asyncio.to_thread(rejection_count, day, task_id)
     penalty = 0
-    if should_penalize(count):
+    if should_penalize(count, int(rules().get("repeat_reject_threshold") or 3)):
         penalty = abs(int(rules().get("repeat_reject_penalty") or 0))
         if penalty:
             try:
@@ -348,25 +390,63 @@ async def _request_completion(
         credited = min(gate["logged_mins"], max(planned, gate["required_mins"]))
         reason = "Telemetriya: %d/%d daq (%s)" % (gate["logged_mins"], gate["required_mins"], goal or "jami fokus")
         paid = await approve_task(task_id, name, goal, METHOD_TELEMETRY, reason, user_id, credited, credited, day)
-        return dict(base, ok=True, status="approved", method=METHOD_TELEMETRY, reward=paid["reward"],
-                    message="✅ «%s» telemetriya bilan tasdiqlandi (%d/%d daq). +%d token."
-                    % (name, gate["logged_mins"], gate["required_mins"], paid["reward"]))
+        return dict(base, ok=True, status="approved", method=METHOD_TELEMETRY, reward=paid["reward"], xp=paid["xp"],
+                    message="✅ «%s» telemetriya bilan tasdiqlandi (%d/%d daq). +%d token · +%d XP"
+                    % (name, gate["logged_mins"], gate["required_mins"], paid["reward"], paid["xp"]))
 
     if goal == ns.GOAL_IBODAT:
         window = cfg.get("ibodat_window") or {}
         if ibodat_window_ok(task.get("start"), now, int(window.get("before_mins", 15)), int(window.get("after_mins", 180))):
             paid = await approve_task(task_id, name, goal, METHOD_HONEST, "Halol tasdiq (vaqt oynasi ichida)", user_id, day=day)
-            return dict(base, ok=True, status="approved", method=METHOD_HONEST, reward=paid["reward"],
-                        message="🕌 «%s» halol tasdiq bilan qabul qilindi. +%d token." % (name, paid["reward"]))
+            return dict(base, ok=True, status="approved", method=METHOD_HONEST, reward=paid["reward"], xp=paid["xp"],
+                        message="🕌 «%s» halol tasdiq bilan qabul qilindi. +%d token · +%d XP" % (
+                            name, paid["reward"], paid["xp"]))
         reason = "Ibodat vazifasi faqat o'z vaqt oynasida tasdiqlanadi (oyna tashqarisida)."
         verdict = await register_rejection(user_id, task_id, name, goal, METHOD_HONEST, reason, day)
         extra = " Takroriy rad uchun jazo: -%d token." % verdict["penalty"] if verdict["penalty"] else ""
         return dict(base, ok=False, status="rejected", method=METHOD_HONEST, penalty=verdict["penalty"],
                     message="⛔ %s%s" % (reason, extra))
 
+    if not needs_heavy_proof(planned, cfg):
+        await asyncio.to_thread(set_pending_proof, user_id, task_id, name, goal, now, True)
+        return dict(base, ok=False, status="proof_required", light=True,
+                    message=light_request_text(name, gate["logged_mins"], gate["required_mins"]))
     await asyncio.to_thread(set_pending_proof, user_id, task_id, name, goal, now)
-    return dict(base, ok=False, status="proof_required",
+    return dict(base, ok=False, status="proof_required", light=False,
                 message=proof_request_text(name, goal, gate["logged_mins"], gate["required_mins"]))
+
+
+async def use_honor_pass(
+    task_id: str, user_id: int, now: datetime | None = None, task: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """🛡 Honor Pass: complete a task on your word, at most `honor_passes_per_week` times per ISO week."""
+    async with _lock():
+        import growth
+
+        now = now or datetime.now(ns.TZ)
+        if task is None or not _same_id(task.get("id"), task_id):
+            tasks = await ns.get_today_tasks()
+            task = next((t for t in tasks if _same_id(t.get("id"), task_id)), None)
+        if task is None:
+            return {"ok": False, "status": "not_found", "message": "Vazifa bugungi ro'yxatda topilmadi."}
+        task_id, name, day = task["id"], task.get("name") or "vazifa", ns.token_day(now)
+        if task.get("status") == "Done" or await asyncio.to_thread(approved_today, day, task_id):
+            return {"ok": True, "status": "already_done", "task_id": task_id, "message": "«%s» allaqachon bajarilgan." % name}
+        slot = await asyncio.to_thread(growth.consume_honor_pass, task_id, now)
+        if not slot["ok"]:
+            msg = ("🛡 Bu haftaning Honor Pass'lari tugagan (0/%d). Dalil yoki telemetriya bilan yakunlang."
+                   % int(growth.xp_rules()["honor_passes_per_week"])) if slot["status"] == "no_passes" else \
+                "🛡 Bu vazifaga Honor Pass allaqachon ishlatilgan."
+            return {"ok": False, "status": slot["status"], "task_id": task_id, "honor_left": slot["left"], "message": msg}
+        goal = infer_task_goal(task)
+        try:
+            paid = await approve_task(task_id, name, goal, METHOD_HONOR, "Honor Pass (halol so'z)", user_id, day=day)
+        except Exception:
+            await asyncio.to_thread(growth.release_honor_pass, task_id, now)  # not spent on a failed approval
+            raise
+        return {"ok": True, "status": "approved", "method": METHOD_HONOR, "task_id": task_id, "reward": paid["reward"],
+                "xp": paid["xp"], "honor_left": slot["left"],
+                "message": "🛡 «%s» Honor Pass bilan yakunlandi. +%d XP · qolgan pass: %d" % (name, paid["xp"], slot["left"])}
 
 
 async def handle_proof(
@@ -401,6 +481,20 @@ async def _handle_proof(
         return None
     method = METHOD_PHOTO if image_bytes is not None else METHOD_VOICE if audio_bytes is not None else METHOD_TEXT
 
+    if pending.get("light") and method == METHOD_TEXT:
+        problem = light_note_problem(text)
+        if problem is None:
+            note = re.sub(r"\s+", " ", text or "").strip()
+            paid = await approve_task(task_id, title, goal, METHOD_NOTE, "Qisqa izoh: %s" % note[:300], user_id, day=day)
+            return {"status": "approved", "task_id": task_id, "method": METHOD_NOTE, "reward": paid["reward"],
+                    "xp": paid["xp"], "message": "✅ «%s» qabul qilindi. +%d XP" % (title, paid["xp"])}
+        result = await register_rejection(user_id, task_id, title, goal, METHOD_NOTE, problem, day)
+        lines = ["📝 " + problem]
+        if result["penalty"]:
+            lines.append("➖ Takroriy bo'sh javob uchun jazo: -%d token." % result["penalty"])
+        return {"status": "rejected", "task_id": task_id, "method": METHOD_NOTE, "rejections": result["rejections"],
+                "penalty": result["penalty"], "message": "\n".join(lines)}
+
     verdict = await strategist.verify_task_proof(
         goal, title, text=text, image_bytes=image_bytes, audio_bytes=audio_bytes,
         mime_type=mime_type, audio_seconds=audio_seconds, ai_client=ai_client,
@@ -409,8 +503,9 @@ async def _handle_proof(
         return {"status": "error", "task_id": task_id, "message": "⚠️ " + verdict["reason"]}
     if verdict.get("approved") is True:
         paid = await approve_task(task_id, title, goal, method, verdict["reason"], user_id, day=day)
-        return {"status": "approved", "task_id": task_id, "method": method, "reward": paid["reward"],
-                "message": "✅ Dalil qabul qilindi: «%s» bajarildi. +%d token.\n%s" % (title, paid["reward"], verdict["reason"])}
+        return {"status": "approved", "task_id": task_id, "method": method, "reward": paid["reward"], "xp": paid["xp"],
+                "message": "✅ Dalil qabul qilindi: «%s» bajarildi. +%d token · +%d XP\n%s" % (
+                    title, paid["reward"], paid["xp"], verdict["reason"])}
     result = await register_rejection(user_id, task_id, title, goal, method, verdict["reason"], day)
     lines = ["⛔ Dalil rad etildi (%d-marta): %s" % (result["rejections"], verdict["reason"])]
     if result["penalty"]:

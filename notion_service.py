@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -232,10 +233,18 @@ async def get_lock_state() -> dict:
         log.error("priority gate lookup failed (ignored): %s", pending)
         pending = None
     if pending:
-        return {"balance": balance, "locked": True, "lock_reason": "priority_task_pending", "pending_task": pending}
-    if balance <= 0:
-        return {"balance": balance, "locked": True, "lock_reason": "zero_balance"}
-    return {"balance": balance, "locked": False, "lock_reason": "unlocked"}
+        state = {"balance": balance, "locked": True, "lock_reason": "priority_task_pending", "pending_task": pending}
+    elif balance <= 0:
+        state = {"balance": balance, "locked": True, "lock_reason": "zero_balance"}
+    else:
+        state = {"balance": balance, "locked": False, "lock_reason": "unlocked"}
+    try:  # Sunday >= 14:00 after a >= 85% Mon-Sat week: everything is unlocked (cached SQLite check)
+        import growth
+
+        state = await asyncio.to_thread(growth.apply_sunday_freedom, state)
+    except Exception:
+        log.exception("sunday freedom check failed (ignored)")
+    return state
 
 
 async def deactivate_negative_tokens() -> tuple[int, int]:
@@ -514,9 +523,77 @@ def _ensure_db() -> None:
                     )
                     """
                 )
+                _add_missing_columns(conn, "user_state", _USER_STATE_COLUMNS)
+                _add_missing_columns(conn, "pending_proofs", {"light": "INTEGER NOT NULL DEFAULT 0"})
+                _ensure_growth_tables(conn)
                 _migrate_legacy_telemetry(conn)
                 _migrate_goal_names(conn)
         _db_ready = True
+
+
+# Additive columns of older tables (never dropped, never rewritten).
+_USER_STATE_COLUMNS = {
+    "daily_gear": "INTEGER DEFAULT 3",       # 3 = 100%, 2 = 40% (busy day), 1 = 5-10 min survival day
+    "gear_date": "TEXT",                     # token day the gear was chosen for (another day -> 3)
+    "sunday_freedom_active": "INTEGER DEFAULT 0",
+}
+_STREAK_EXTRA_COLUMNS = {
+    "tasks_done": "INTEGER",
+    "tasks_planned": "INTEGER",
+    "gear": "INTEGER",
+    "protected": "INTEGER DEFAULT 0",        # a completed 1-vites survival day: the streak neither grows nor breaks
+}
+
+STARTER_REWARDS = (
+    ("Sevimli kofe / shirinlik", 300),
+    ("Erkin kino/o'yin kechasi", 800),
+    ("Yangi kitob yoki do'stlar bilan o'tirish", 1500),
+    ("1-ML loyiha marra bayrami", 3000),
+)
+
+
+def _ensure_growth_tables(conn: sqlite3.Connection) -> None:
+    """XP ledger, reward shop, Honor Passes, micro-steps and vocabulary SRS (CREATE IF NOT EXISTS only)."""
+    _add_missing_columns(conn, "streak_state", _STREAK_EXTRA_COLUMNS)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS xp_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, amount INTEGER,"
+        " reason TEXT, goal TEXT, created_at TEXT)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_xp_reason ON xp_ledger (reason)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS reward_items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, xp_cost INTEGER,"
+        " active INTEGER DEFAULT 1)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS reward_redemptions (id INTEGER PRIMARY KEY AUTOINCREMENT, reward_id INTEGER,"
+        " title TEXT, xp_cost INTEGER, redeemed_at TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS honor_pass_log (id INTEGER PRIMARY KEY AUTOINCREMENT, week_key TEXT, task_id TEXT,"
+        " used_at TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS task_micro_steps (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT,"
+        " task_title TEXT, step_order INTEGER, text TEXT, est_mins INTEGER, done INTEGER DEFAULT 0, done_at TEXT,"
+        " created_at TEXT)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_micro_task ON task_micro_steps (task_id, step_order)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS vocab_cards (id INTEGER PRIMARY KEY AUTOINCREMENT, lang TEXT DEFAULT 'ar',"
+        " front TEXT, back TEXT, example TEXT, interval_days INTEGER DEFAULT 1, ease REAL DEFAULT 2.5,"
+        " reps INTEGER DEFAULT 0, next_review TEXT, created_at TEXT)"
+    )
+    _add_missing_columns(conn, "vocab_cards", {"front_norm": "TEXT"})
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_vocab_due ON vocab_cards (next_review)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS vocab_polls (poll_id TEXT PRIMARY KEY, card_id INTEGER, correct_option_id INTEGER)"
+    )
+    # Seed the starter rewards once (a user who later deactivates them all is never re-seeded).
+    seeded = conn.execute("SELECT value FROM meta WHERE key = 'rewards_seeded'").fetchone()
+    if seeded is None:
+        if conn.execute("SELECT COUNT(*) FROM reward_items").fetchone()[0] == 0:
+            conn.executemany("INSERT INTO reward_items (title, xp_cost, active) VALUES (?, ?, 1)", STARTER_REWARDS)
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('rewards_seeded', '1')")
 
 
 def _utc_stamp(dt: datetime) -> str:
@@ -801,6 +878,13 @@ async def log_telemetry_event(
         commute = await asyncio.to_thread(_commute_totals, day)
 
     deducted = sum(r[7] for r in rows if r[5] == "distraction") if inserted else 0
+    if inserted and final_category == "focus":
+        try:  # permanent XP: 1 XP per verified focus minute (lazy import: growth imports this module)
+            import growth
+
+            await asyncio.to_thread(growth.award_focus_xp, minutes, goal_name, day)
+        except Exception:
+            log.exception("focus XP failed (telemetry kept)")
     return {
         "duplicate": not inserted,
         "day": day,
@@ -916,8 +1000,11 @@ def streak_requirement(day: date) -> tuple[int, int]:
     return 45, 0  # Fri
 
 
-def next_streak(prev: dict[str, int], qualified: bool) -> dict[str, int]:
-    """Pure streak transition from the previous evaluated day."""
+def next_streak(prev: dict[str, int], qualified: bool, protected: bool = False) -> dict[str, int]:
+    """Pure streak transition from the previous evaluated day.
+
+    `protected` (a completed 1-vites survival day): a miss neither breaks the streak nor spends a shield.
+    """
     current = int(prev.get("current_streak") or 0)
     best = int(prev.get("best_streak") or 0)
     shields = int(prev.get("freeze_shields") or 0)
@@ -929,6 +1016,8 @@ def next_streak(prev: dict[str, int], qualified: bool) -> dict[str, int]:
         if current % SHIELD_EVERY == 0 and shields < MAX_FREEZE_SHIELDS:
             shields += 1
             shield_earned = 1
+    elif protected:
+        pass  # survival day: the streak holds, no shield spent
     elif shields > 0:
         shields -= 1
         used_freeze = 1  # the shield absorbs the miss; the streak survives
@@ -985,45 +1074,86 @@ def _latest_streak(conn: sqlite3.Connection, before: str | None = None, upto: st
     return {"current_streak": row[0] or 0, "best_streak": row[1] or 0, "freeze_shields": row[2] or 0}
 
 
-def _evaluate_streak_sync(day: str, priority_total: int, priority_done: int) -> dict[str, Any]:
+GEAR2_REQUIREMENT_SHARE = 0.4
+
+
+def gear_requirement(day: date, gear: int = 3) -> tuple[int, int]:
+    """Streak focus/ML minimums for the day's gear: 3 = full, 2 = 40% (busy day), 1 = none (survival)."""
+    min_focus, min_ml = streak_requirement(day)
+    if gear == 2:
+        return int(math.ceil(min_focus * GEAR2_REQUIREMENT_SHARE)), int(math.ceil(min_ml * GEAR2_REQUIREMENT_SHARE))
+    if gear == 1:
+        return 0, 0
+    return min_focus, min_ml
+
+
+def _evaluate_streak_sync(
+    day: str, priority_total: int, priority_done: int, gear: int = 3, survival_done: bool = False,
+    tasks_done: int | None = None, tasks_planned: int | None = None,
+) -> dict[str, Any]:
     metrics = day_metrics(day)
-    min_focus, min_ml = streak_requirement(datetime.strptime(day, "%Y-%m-%d").date())
+    min_focus, min_ml = gear_requirement(datetime.strptime(day, "%Y-%m-%d").date(), gear)
     reasons = []
     if metrics["focus_mins"] < min_focus:
         reasons.append("fokus %d/%d daq" % (metrics["focus_mins"], min_focus))
     if min_ml and metrics["ml_mins"] < min_ml:
         reasons.append("ML & Career %d/%d daq" % (metrics["ml_mins"], min_ml))
-    if priority_done < priority_total:
+    if gear == 1:
+        if not survival_done:
+            reasons.append("1-vites ro'yxati bajarilmadi")
+    elif priority_done < priority_total:
         reasons.append("[!] vazifalar %d/%d" % (priority_done, priority_total))
     if metrics["distract_mins"] > MAX_DISTRACT_FOR_STREAK:
         reasons.append("chalg'ish %d > %d daq" % (metrics["distract_mins"], MAX_DISTRACT_FOR_STREAK))
-    qualified = not reasons
+    # A 1-vites day is survival, not success: with the checklist done it is protected (never "qualified").
+    qualified = not reasons and gear != 1
+    protected = gear == 1 and survival_done
 
     with closing(_connect()) as conn:
         prev = _latest_streak(conn, before=day)  # re-running a day never compounds
-        state = next_streak(prev, qualified)
+        state = next_streak(prev, qualified, protected=protected)
         with conn:
             conn.execute(
                 "INSERT OR REPLACE INTO streak_state (date_str, current_streak, best_streak, freeze_shields,"
                 " qualified, used_freeze, ml_mins, ibodat_mins, arab_mins, uni_mins, eng_mins,"
-                " commute_walking_mins, commute_bus_mins, distract_mins)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " commute_walking_mins, commute_bus_mins, distract_mins, tasks_done, tasks_planned, gear, protected)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     day, state["current_streak"], state["best_streak"], state["freeze_shields"],
                     int(qualified), state["used_freeze"], metrics["ml_mins"], metrics["ibodat_mins"],
                     metrics["arab_mins"], metrics["uni_mins"], metrics["eng_mins"],
                     metrics["commute_walking_mins"], metrics["commute_bus_mins"], metrics["distract_mins"],
+                    tasks_done, tasks_planned, int(gear), int(protected),
                 ),
             )
-    return dict(state, qualified=qualified, reasons=reasons, metrics=metrics,
-                requirement={"focus": min_focus, "ml": min_ml})
+    return dict(state, qualified=qualified, protected=protected, reasons=reasons, metrics=metrics,
+                requirement={"focus": min_focus, "ml": min_ml}, gear=gear)
 
 
-async def evaluate_streak(day: str, tasks: list[dict]) -> dict[str, Any]:
-    """Evaluate the day's streak (22:15 audit) from telemetry and today's [!] priority tasks."""
+def completion_counts(tasks: list[dict], gear: int = 3, survival_done: bool = False) -> tuple[int, int]:
+    """(done, planned) of a day for the weekly completion ratio (Sunday freedom).
+
+    3-vites: every task. 2-vites: only the one kept top task counts (the deferred rest is never held
+    against the user). 1-vites: the survival checklist is the day's single item.
+    """
+    done = sum(1 for t in tasks if t.get("status") == "Done")
+    if gear == 1:
+        return (1 if survival_done else 0), 1
+    if gear == 2:
+        return (1 if done else 0), (1 if tasks else 0)
+    return done, len(tasks)
+
+
+async def evaluate_streak(
+    day: str, tasks: list[dict], gear: int = 3, survival_done: bool = False,
+) -> dict[str, Any]:
+    """Evaluate the day's streak (22:15 audit) from telemetry, today's [!] tasks and the day's gear."""
     priority = [t for t in tasks if is_priority_task(t)]
     done = sum(1 for t in priority if t.get("status") == "Done")
-    return await asyncio.to_thread(_evaluate_streak_sync, day, len(priority), done)
+    tasks_done, tasks_planned = completion_counts(tasks, gear, survival_done)
+    return await asyncio.to_thread(
+        _evaluate_streak_sync, day, len(priority), done, gear, survival_done, tasks_done, tasks_planned
+    )
 
 
 # --------------------------------------------------------------------------- Mini App dashboard
@@ -1059,7 +1189,8 @@ def _dashboard_stats(today: str) -> dict[str, Any]:
         streak_rows = {
             r[0]: (r[1], r[2])
             for r in conn.execute(
-                "SELECT date_str, qualified, used_freeze FROM streak_state WHERE date_str >= ? AND date_str <= ?",
+                "SELECT date_str, qualified, MAX(COALESCE(used_freeze, 0), COALESCE(protected, 0)) FROM streak_state"
+                " WHERE date_str >= ? AND date_str <= ?",
                 (start, today),
             )
         }

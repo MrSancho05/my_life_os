@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "note": "80/20 o'quv yo'li. Har maqsadda ro'yxat tartib bilan bajariladi: tizim har doim birinchi \"pending\" bandni taklif qiladi. Bandlarni o'zingiz yoki Kotib orqali qo'shing/yakunlang.",
+  "goals": {
+    "ML & Career": {
+      "track": "1-ML loyiha (GitHub + demo)",
+      "items": [
+        {"id": "ml-001", "title": "Muammo bayoni: 1 sahifa (maqsad, ma'lumot manbai, baholash metrikasi)", "status": "pending", "source": "Loyiha README qoralamasi"},
+        {"id": "ml-002", "title": "EDA: tozalash, taqsimotlar, 5 ta asosiy xulosa", "status": "pending", "source": "pandas docs"},
+        {"id": "ml-003", "title": "Baseline model (oddiy model + train/test bo'linishi)", "status": "pending", "source": "scikit-learn docs"},
+        {"id": "ml-004", "title": "Baholash: metrikalar, xatolar tahlili, 1 ta yaxshilash", "status": "pending", "source": "scikit-learn docs"},
+        {"id": "ml-005", "title": "API yoki oddiy UI o'rami (model -> foydalanish mumkin bo'lgan demo)", "status": "pending", "source": "docs.python.org"},
+        {"id": "ml-006", "title": "README + skrinshot + GitHub'ga push", "status": "pending", "source": "GitHub"}
+      ]
+    },
+    "Arab Tili": {
+      "track": "Grammatika bo'limi + SRS lug'at",
+      "srs_deck": "Botdagi vocab_cards (/quiz, /export_quizlet)",
+      "items": [
+        {"id": "ar-001", "title": "Joriy grammatika bo'limi: ustoz bergan mavzuni takrorlash", "status": "pending", "source": "Ustoz dars so'zlari"},
+        {"id": "ar-002", "title": "Darsdagi yangi so'zlarni botga yuborish (SRS kartalar)", "status": "pending", "source": "Ustoz dars so'zlari"}
+      ]
+    },
+    "Universitet (80/20)": {
+      "track": "Imtihon / fan navbati",
+      "items": [
+        {"id": "uni-001", "title": "Eng yaqin imtihon mavzusi (sanani va mavzuni kiriting)", "status": "pending", "source": "LMS/HEMIS", "exam_date": null, "topic": null}
+      ]
+    },
+    "Texnik Ingliz tili": {
+      "track": "Texnik intervyu savollari + inglizcha ML hujjatlari",
+      "items": [
+        {"id": "en-001", "title": "Intervyu savoli: overfitting nima va qanday kamaytiriladi (inglizcha 1 daqiqa gapirish)", "status": "pending", "source": "scikit-learn docs"},
+        {"id": "en-002", "title": "Intervyu savoli: bias va variance farqi", "status": "pending", "source": "scikit-learn docs"},
+        {"id": "en-003", "title": "Inglizcha ML hujjatidan 1 bo'lim o'qish + 3 ta yangi atama", "status": "pending", "source": "docs.python.org"}
+      ]
+    },
+    "Ibodat va Intizom": {
+      "track": "Doimiy kunlik poydevor",
+      "items": [
+        {"id": "ib-001", "title": "5 vaqt namoz (tahorat bilan, vaqtida)", "status": "daily"},
+        {"id": "ib-002", "title": "Qur'on tilovati (shomdan keyin 15 daq)", "status": "daily"},
+        {"id": "ib-003", "title": "Ertalabki rutina: 20 otjimaniya", "status": "daily"}
+      ]
+    }
+  }
+}

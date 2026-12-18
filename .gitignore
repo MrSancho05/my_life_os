@@ -10,3 +10,4 @@ prayer_cache.json
 # local runtime data (never commit)
 data/webapp_url.txt
 data/app_version.txt
+data/curriculum.json
